@@ -58,7 +58,8 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.inactive) {
       _disposeCameraController();
     } else if (state == AppLifecycleState.resumed) {
-      if (_permissionState == CameraPermissionState.granted && _isPreviewActive) {
+      if (_permissionState == CameraPermissionState.granted &&
+          _isPreviewActive) {
         _initCurrentCamera();
       }
     }
@@ -196,7 +197,9 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
 
   Future<void> _capturePhoto() async {
     final controller = _cameraController;
-    if (controller == null || !controller.value.isInitialized || _isTakingPicture) {
+    if (controller == null ||
+        !controller.value.isInitialized ||
+        _isTakingPicture) {
       return;
     }
 
@@ -259,33 +262,57 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: AppBar(
-        title: const Text('Scan'),
+        title: const Text(
+          'Scan',
+          style: TextStyle(
+            color: Color(0xFF27421D),
+            fontWeight: FontWeight.bold,
+            fontSize: 22,
+          ),
+        ),
+        centerTitle: true,
         actions: [
-          if (_permissionState == CameraPermissionState.granted &&
-              _availableCameras.length > 1 &&
-              _isPreviewActive)
-            IconButton(
-              icon: const Icon(Icons.flip_camera_ios),
-              tooltip: 'Switch Camera',
-              onPressed: _switchCamera,
+          Padding(
+            padding: const EdgeInsets.only(right: 16.0),
+            child: Container(
+              width: 40,
+              height: 40,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                color: Color(0xFF27421D),
+              ),
+              child: IconButton(
+                padding: EdgeInsets.zero,
+                icon: const Icon(Icons.refresh, color: Colors.white, size: 22),
+                tooltip: 'Switch / Refresh Camera',
+                onPressed: () {
+                  if (_availableCameras.length > 1 && _isPreviewActive) {
+                    _switchCamera();
+                  } else {
+                    _initializeCameraWorkflow();
+                  }
+                },
+              ),
             ),
+          ),
         ],
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16.0),
+        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Live Camera Preview or Permission State Card
+            // Live Camera Viewport
             _buildCameraViewport(),
             const SizedBox(height: 16),
 
-            // Camera Controls
+            // Camera Action Buttons
             _buildCameraControls(),
             const SizedBox(height: 20),
 
-            // Captured Image Display & Metadata
+            // Captured Image Display & Metadata (if captured)
             if (_capturedImage != null) ...[
               _buildCapturedImageSection(),
               const SizedBox(height: 20),
@@ -293,6 +320,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
 
             // Scan Results / ML Future Integration Section
             _buildScanResultsSection(),
+            const SizedBox(height: 16),
           ],
         ),
       ),
@@ -305,18 +333,21 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
     // 1. Permission requesting
     if (_permissionState == CameraPermissionState.requesting) {
       return Container(
-        height: 280,
+        height: 350,
         decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
+          color: const Color(0xFF1F3D17),
+          borderRadius: BorderRadius.circular(24),
         ),
         child: const Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              CircularProgressIndicator(),
+              CircularProgressIndicator(color: Colors.white),
               SizedBox(height: 16),
-              Text('Checking camera permissions...'),
+              Text(
+                'Checking camera permissions...',
+                style: TextStyle(color: Colors.white),
+              ),
             ],
           ),
         ),
@@ -329,12 +360,18 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
           color: theme.colorScheme.errorContainer.withValues(alpha: 0.3),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: theme.colorScheme.error.withValues(alpha: 0.5)),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(
+            color: theme.colorScheme.error.withValues(alpha: 0.5),
+          ),
         ),
         child: Column(
           children: [
-            Icon(Icons.no_photography_outlined, size: 52, color: theme.colorScheme.error),
+            Icon(
+              Icons.no_photography_outlined,
+              size: 52,
+              color: theme.colorScheme.error,
+            ),
             const SizedBox(height: 12),
             Text(
               'Camera Permission Required',
@@ -366,12 +403,18 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
           color: theme.colorScheme.errorContainer.withValues(alpha: 0.3),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: theme.colorScheme.error.withValues(alpha: 0.5)),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(
+            color: theme.colorScheme.error.withValues(alpha: 0.5),
+          ),
         ),
         child: Column(
           children: [
-            Icon(Icons.settings_outlined, size: 52, color: theme.colorScheme.error),
+            Icon(
+              Icons.settings_outlined,
+              size: 52,
+              color: theme.colorScheme.error,
+            ),
             const SizedBox(height: 12),
             Text(
               'Permission Disabled',
@@ -403,26 +446,34 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
     if (_permissionState == CameraPermissionState.unavailable ||
         _permissionState == CameraPermissionState.error) {
       return Container(
-        height: 240,
+        height: 350,
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
+          color: const Color(0xFF1F3D17),
+          borderRadius: BorderRadius.circular(24),
         ),
         child: Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.warning_amber_rounded, size: 48, color: theme.colorScheme.error),
+              const Icon(
+                Icons.warning_amber_rounded,
+                size: 48,
+                color: Colors.orangeAccent,
+              ),
               const SizedBox(height: 12),
               Text(
                 _statusMessage ?? 'Camera unavailable on this device.',
                 textAlign: TextAlign.center,
-                style: theme.textTheme.bodyMedium,
+                style: const TextStyle(color: Colors.white),
               ),
               const SizedBox(height: 12),
               OutlinedButton.icon(
                 onPressed: _initializeCameraWorkflow,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Colors.white),
+                ),
                 icon: const Icon(Icons.refresh),
                 label: const Text('Retry'),
               ),
@@ -436,29 +487,33 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
     if (_permissionState == CameraPermissionState.granted) {
       if (!_isPreviewActive) {
         return Container(
-          height: 280,
+          height: 360,
           decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: theme.colorScheme.outlineVariant),
+            color: const Color(0xFF1F3D17),
+            borderRadius: BorderRadius.circular(24),
           ),
           child: Center(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.videocam_off_outlined,
-                    size: 52, color: theme.colorScheme.onSurfaceVariant),
+                const Icon(
+                  Icons.videocam_off_outlined,
+                  size: 52,
+                  color: Colors.white70,
+                ),
                 const SizedBox(height: 12),
-                Text(
+                const Text(
                   'Camera Preview Paused',
-                  style: theme.textTheme.titleMedium,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  'Tap "Resume Camera" below to reactivate preview',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
+                const Text(
+                  'Tap "Resume" below to reactivate preview',
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
                 ),
               ],
             ),
@@ -467,42 +522,66 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
       }
 
       if (_isCameraInitialized && _cameraController != null) {
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: Container(
-            color: Colors.black,
-            height: 320,
+        return Container(
+          height: 360,
+          decoration: BoxDecoration(
+            color: const Color(0xFF1D3B16),
+            borderRadius: BorderRadius.circular(24),
+          ),
+          padding: const EdgeInsets.all(10),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(18),
             child: Stack(
               fit: StackFit.expand,
               children: [
-                Center(
-                  child: CameraPreview(_cameraController!),
-                ),
+                CameraPreview(_cameraController!),
                 // Viewfinder scanning overlay guide
                 Positioned.fill(
                   child: Container(
-                    margin: const EdgeInsets.all(24),
+                    margin: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
                       border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.7),
-                        width: 1.5,
+                        color: Colors.white.withValues(alpha: 0.85),
+                        width: 1.8,
                       ),
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(16),
                     ),
                   ),
                 ),
+                // Live camera feed visual tag badge
                 Positioned(
-                  bottom: 8,
-                  left: 8,
+                  bottom: 22,
+                  left: 22,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
                     ),
-                    child: Text(
-                      'Live Camera Feed (${_cameraController!.resolutionPreset.name})',
-                      style: const TextStyle(color: Colors.white, fontSize: 11),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Color(0xFF66BB6A),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Live Camera Feed (${_cameraController!.resolutionPreset.name})',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -513,18 +592,21 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
       }
 
       return Container(
-        height: 280,
+        height: 360,
         decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
+          color: const Color(0xFF1F3D17),
+          borderRadius: BorderRadius.circular(24),
         ),
         child: const Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              CircularProgressIndicator(),
+              CircularProgressIndicator(color: Colors.white),
               SizedBox(height: 12),
-              Text('Starting camera preview...'),
+              Text(
+                'Starting camera preview...',
+                style: TextStyle(color: Colors.white),
+              ),
             ],
           ),
         ),
@@ -539,39 +621,53 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
       return const SizedBox.shrink();
     }
 
-    return Column(
+    return Row(
       children: [
-        Row(
-          children: [
-            // Capture Photo Button
-            Expanded(
-              flex: 3,
-              child: FilledButton.icon(
-                onPressed: (_isCameraInitialized && _isPreviewActive && !_isTakingPicture)
-                    ? _capturePhoto
-                    : null,
-                icon: _isTakingPicture
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                      )
-                    : const Icon(Icons.camera_alt),
-                label: Text(_isTakingPicture ? 'Capturing...' : 'Capture Image'),
+        // Capture Photo Button
+        Expanded(
+          child: FilledButton.icon(
+            onPressed:
+                (_isCameraInitialized && _isPreviewActive && !_isTakingPicture)
+                ? _capturePhoto
+                : null,
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF27421D),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(28),
               ),
             ),
-            const SizedBox(width: 8),
+            icon: _isTakingPicture
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.camera_alt_outlined),
+            label: Text(_isTakingPicture ? 'Capturing...' : 'Capture Image'),
+          ),
+        ),
+        const SizedBox(width: 12),
 
-            // Start/Stop Live Preview toggle
-            Expanded(
-              flex: 2,
-              child: OutlinedButton.icon(
-                onPressed: _toggleCameraPreview,
-                icon: Icon(_isPreviewActive ? Icons.pause : Icons.play_arrow),
-                label: Text(_isPreviewActive ? 'Pause' : 'Resume'),
+        // Pause/Resume toggle
+        Expanded(
+          child: OutlinedButton.icon(
+            onPressed: _toggleCameraPreview,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFF27421D),
+              side: const BorderSide(color: Color(0xFF27421D), width: 1.5),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(28),
               ),
             ),
-          ],
+            icon: Icon(_isPreviewActive ? Icons.pause : Icons.play_arrow),
+            label: Text(_isPreviewActive ? 'Pause' : 'Resume'),
+          ),
         ),
       ],
     );
@@ -582,14 +678,25 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
     final metadata = _capturedImageMetadata;
 
     return Card(
+      color: const Color(0xFFFAFCF5),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: const BorderSide(color: Color(0xFFE2E9D4), width: 1),
+      ),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ListTile(
-            leading: Icon(Icons.image, color: theme.colorScheme.primary),
-            title: const Text('Captured Photograph'),
-            subtitle: Text('Local file saved at ${metadata?['timestamp'] ?? ''}'),
+            leading: const Icon(Icons.image_outlined, color: Color(0xFF27421D)),
+            title: const Text(
+              'Captured Photograph',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: Color(0xFF27421D),
+              ),
+            ),
+            subtitle: Text('Saved at ${metadata?['timestamp'] ?? ''}'),
             trailing: IconButton(
               icon: const Icon(Icons.close),
               tooltip: 'Clear image',
@@ -603,7 +710,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
               fit: BoxFit.cover,
             ),
           Padding(
-            padding: const EdgeInsets.all(12.0),
+            padding: const EdgeInsets.all(14.0),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -611,6 +718,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
                   'Image Metadata for ML Pipeline:',
                   style: theme.textTheme.labelMedium?.copyWith(
                     fontWeight: FontWeight.bold,
+                    color: const Color(0xFF27421D),
                   ),
                 ),
                 const SizedBox(height: 4),
@@ -620,7 +728,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
                   '• Lens: ${metadata?['lensDirection']}\n'
                   '• Geolocation Hook: Available for GPS coordinate tagging',
                   style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                    color: const Color(0xFF5A7250),
                     fontFamily: 'monospace',
                   ),
                 ),
@@ -633,49 +741,66 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildScanResultsSection() {
-    final theme = Theme.of(context);
-
     return Card(
+      color: const Color(0xFFFAFCF5),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: const BorderSide(color: Color(0xFFE2E9D4), width: 1),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(16.0),
+        padding: const EdgeInsets.all(18.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                Icon(
-                  Icons.analytics_outlined,
-                  color: theme.colorScheme.secondary,
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE5ECCF),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.eco_outlined,
+                    color: Color(0xFF27421D),
+                    size: 22,
+                  ),
                 ),
-                const SizedBox(width: 8),
-                Text(
+                const SizedBox(width: 12),
+                const Text(
                   'Scan Diagnostics & Analysis',
-                  style: theme.textTheme.titleSmall?.copyWith(
+                  style: TextStyle(
+                    fontSize: 16,
                     fontWeight: FontWeight.bold,
+                    color: Color(0xFF27421D),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 14),
             Container(
-              padding: const EdgeInsets.all(12),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               decoration: BoxDecoration(
-                color: theme.colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(8),
+                color: const Color(0xFFEAF1DB),
+                borderRadius: BorderRadius.circular(12),
               ),
-              child: Text(
+              child: const Text(
                 'ML analysis will be connected here.',
-                style: theme.textTheme.bodyMedium?.copyWith(
+                style: TextStyle(
                   fontStyle: FontStyle.italic,
-                  color: theme.colorScheme.onSurfaceVariant,
+                  color: Color(0xFF38572A),
+                  fontSize: 14,
                 ),
               ),
             ),
-            const SizedBox(height: 8),
-            Text(
+            const SizedBox(height: 12),
+            const Text(
               'Once independent ML/CV modules are integrated, disease and pest classification will consume the captured frame/image directly.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+              style: TextStyle(
+                color: Color(0xFF5A7250),
+                fontSize: 13,
+                height: 1.35,
               ),
             ),
           ],

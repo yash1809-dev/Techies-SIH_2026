@@ -1,7 +1,4 @@
-enum MessageSender {
-  user,
-  assistant,
-}
+enum MessageSender { user, assistant }
 
 class ChatMessage {
   final String id;
