@@ -75,7 +75,7 @@ void main() {
       ),
     );
 
-    expect(find.text('Welcome to Krishi AI'), findsOneWidget);
+    expect(find.text('Welcome to KrishiSathi'), findsOneWidget);
     expect(find.text('Email Address'), findsOneWidget);
     expect(find.text('Password'), findsOneWidget);
     expect(find.text('Sign In'), findsOneWidget);

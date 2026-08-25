@@ -91,7 +91,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     const SizedBox(height: 18),
                     const Text(
-                      'Welcome to Krishi AI',
+                      'Welcome to KrishiSathi',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 24,

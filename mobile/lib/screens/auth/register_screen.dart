@@ -102,7 +102,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'Join Krishi AI for smart farm management',
+                      'Join KrishiSathi for smart farm management',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 13.5,

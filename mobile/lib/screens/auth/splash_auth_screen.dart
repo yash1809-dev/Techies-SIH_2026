@@ -43,7 +43,7 @@ class SplashAuthScreen extends StatelessWidget {
               ),
               const SizedBox(height: 24),
               const Text(
-                'Krishi AI • SIH 2026',
+                'KrishiSathi • SIH 2026',
                 style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.bold,
