@@ -1,0 +1,4 @@
+# file: D:\InternshipProject\multibot\agri_ipm_chatbot\config.py
+# hypothesis_version: 6.135.1
+
+[', ', '.env', 'DB_PATH', 'LLM_API_ENDPOINT', 'LLM_API_KEY', 'LLM_MODEL_NAME', 'TRANSLATION_API_KEY', 'confirmations.db']

@@ -1,0 +1,4 @@
+# file: D:\InternshipProject\multibot\agri_ipm_chatbot\translation.py
+# hypothesis_version: 6.135.1
+
+[0.0, 0.8, 'Content-Type', 'api_key', 'application/json', 'as', 'bn', 'confidence', 'data', 'detections', 'en', 'gu', 'hi', 'kn', 'ks', 'language', 'mai', 'ml', 'mr', 'or', 'pa', 'q', 'sat', 'sd', 'source', 'ta', 'target', 'te', 'translatedText', 'translations', 'ur']

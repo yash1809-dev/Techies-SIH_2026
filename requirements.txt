@@ -1,0 +1,11 @@
+streamlit==1.45.1
+openai==1.82.1
+python-dotenv==1.1.0
+requests==2.32.3
+hypothesis==6.135.1
+pytest==8.3.5
+rank-bm25==0.2.2
+sentence-transformers==3.3.1
+numpy>=1.26.4
+fastapi==0.115.6
+uvicorn[standard]==0.34.0

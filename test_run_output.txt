@@ -1,0 +1,19 @@
+........................................................................ [ 40%]
+........................................................................ [ 81%]
+................................                                         [100%]
+============================== warnings summary ===============================
+tests/test_logger.py: 9 warnings
+tests/test_properties_logger_db.py: 50 warnings
+  D:\InternshipProject\multibot\agri_ipm_chatbot\logger.py:140: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    timestamp_utc=datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+
+tests/test_logger.py::TestBuildConfirmationRecord::test_timestamp_is_recent
+  d:\InternshipProject\multibot\agri_ipm_chatbot\tests\test_logger.py:237: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    before = datetime.utcnow().replace(microsecond=0)
+
+tests/test_logger.py::TestBuildConfirmationRecord::test_timestamp_is_recent
+  d:\InternshipProject\multibot\agri_ipm_chatbot\tests\test_logger.py:239: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    after = datetime.utcnow().replace(microsecond=0)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+176 passed, 61 warnings in 3.48s
