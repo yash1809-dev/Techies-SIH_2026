@@ -1,15 +1,25 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import '../../models/user_profile.dart';
+import '../../services/auth_service.dart';
+import '../../services/user_repository.dart';
+import '../history/detection_history_screen.dart';
 
+/// User Profile screen displaying authenticated farmer details, history access, and account actions.
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final authService = AuthService.instance;
+    final userRepository = UserRepository.instance;
+    final uid = authService.currentUid;
+
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
         title: const Text(
-          'Profile',
+          'Farmer Profile',
           style: TextStyle(
             color: Color(0xFF27421D),
             fontWeight: FontWeight.bold,
@@ -18,141 +28,195 @@ class ProfileScreen extends StatelessWidget {
         ),
         centerTitle: true,
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-        child: Column(
-          children: [
-            const SizedBox(height: 12),
+      body: StreamBuilder<UserProfile?>(
+        stream: uid != null ? userRepository.streamUserProfile(uid) : const Stream.empty(),
+        builder: (context, snapshot) {
+          final user = authService.currentUser;
+          final profile = snapshot.data;
 
-            // Profile Avatar with Camera Edit Badge
-            Center(
-              child: Stack(
-                children: [
-                  Container(
-                    width: 100,
-                    height: 100,
-                    decoration: const BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Color(0xFFDCE9C7), // Light green circle avatar
-                    ),
-                    child: const Center(
-                      child: Icon(
-                        Icons.person_outline,
-                        size: 56,
-                        color: Color(0xFF27421D),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    bottom: 2,
-                    right: 2,
-                    child: Container(
-                      width: 32,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: const Color(0xFF27421D),
-                        border: Border.all(
-                          color: const Color(0xFFF3F5EA),
-                          width: 2,
+          final displayName = profile?.name ?? user?.displayName ?? 'Farmer';
+          final email = profile?.email ?? user?.email ?? (uid == null ? 'farmer@example.com' : '');
+          final displayUid = uid ?? 'Guest User';
+          final memberSince = profile != null
+              ? DateFormat('MMMM yyyy').format(profile.createdAt)
+              : 'Recently';
+
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+                  child: Column(
+                    children: [
+                      const SizedBox(height: 12),
+
+                      // Profile Avatar
+                      Center(
+                        child: Container(
+                          width: 92,
+                          height: 92,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: const Color(0xFFDCE9C7),
+                            border: Border.all(color: const Color(0xFFC5D9A5), width: 2),
+                          ),
+                          child: Center(
+                            child: Text(
+                              displayName.isNotEmpty ? displayName[0].toUpperCase() : 'F',
+                              style: const TextStyle(
+                                fontSize: 36,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF27421D),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
-                      child: const Icon(
-                        Icons.camera_alt,
-                        size: 16,
-                        color: Colors.white,
+                      const SizedBox(height: 12),
+
+                      // Name & Email
+                      Text(
+                        displayName,
+                        style: const TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF27421D),
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 3),
+                      Text(
+                        email,
+                        style: const TextStyle(fontSize: 13, color: Color(0xFF5A7250)),
+                      ),
+                      const SizedBox(height: 20),
+
+                      // Account Details Section
+                      const Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Account Information',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF27421D),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+
+                      _buildProfileInfoCard(
+                        icon: Icons.person_outline,
+                        title: 'Full Name',
+                        subtitle: displayName,
+                      ),
+                      _buildProfileInfoCard(
+                        icon: Icons.email_outlined,
+                        title: 'Email Address',
+                        subtitle: email,
+                      ),
+                      _buildProfileInfoCard(
+                        icon: Icons.calendar_today_outlined,
+                        title: 'Member Since',
+                        subtitle: memberSince,
+                      ),
+                      _buildProfileInfoCard(
+                        icon: Icons.fingerprint,
+                        title: 'User ID (UID)',
+                        subtitle: displayUid,
+                      ),
+
+                      const SizedBox(height: 16),
+
+                      // Diagnosis History Navigation Card
+                      Card(
+                        color: const Color(0xFFFAFCF5),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(20),
+                          side: const BorderSide(color: Color(0xFFE2E9D4), width: 1.2),
+                        ),
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                          leading: Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEAF1DB),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: const Icon(Icons.history_outlined, color: Color(0xFF27421D), size: 24),
+                          ),
+                          title: const Text(
+                            'Diagnosis History',
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF27421D),
+                            ),
+                          ),
+                          subtitle: const Text(
+                            'View saved crop disease & pest detections',
+                            style: TextStyle(fontSize: 12.5, color: Color(0xFF5A7250)),
+                          ),
+                          trailing: const Icon(Icons.chevron_right, color: Color(0xFF7A936A)),
+                          onTap: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => const DetectionHistoryScreen(),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+
+                      const SizedBox(height: 18),
+
+                      // Edit Profile Button
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: () => _showEditNameDialog(context, displayName),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF27421D),
+                            side: const BorderSide(color: Color(0xFF27421D), width: 1.4),
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                          ),
+                          icon: const Icon(Icons.edit_outlined, size: 18),
+                          label: const Text(
+                            'Edit Name',
+                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+
+                      const SizedBox(height: 10),
+
+                      // Sign Out Button
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: () => _confirmSignOut(context),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: Colors.red.shade700,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                          ),
+                          icon: const Icon(Icons.logout, size: 18),
+                          label: const Text(
+                            'Sign Out',
+                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                    ],
                   ),
-                ],
-              ),
+                );
+              },
             ),
-            const SizedBox(height: 14),
-
-            // Farmer Title & Subtitle
-            const Text(
-              'Farmer',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: Color(0xFF27421D),
-              ),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Manage your information and preferences',
-              style: TextStyle(fontSize: 13, color: Color(0xFF5A7250)),
-            ),
-            const SizedBox(height: 24),
-
-            // User Information Category Section
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'User Information',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF27421D),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-
-            _buildProfileInfoCard(
-              icon: Icons.badge_outlined,
-              title: 'User Name',
-              subtitle: 'Placeholder Name',
-            ),
-            _buildProfileInfoCard(
-              icon: Icons.location_on_outlined,
-              title: 'Location',
-              subtitle: 'Placeholder Location',
-            ),
-            _buildProfileInfoCard(
-              icon: Icons.public,
-              title: 'Preferred Language',
-              subtitle: 'Placeholder Language',
-            ),
-            _buildProfileInfoCard(
-              icon: Icons.eco_outlined,
-              title: 'Fields / Plots',
-              subtitle: 'Placeholder Field Info',
-            ),
-
-            const SizedBox(height: 20),
-
-            // Edit Profile Button
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Edit Profile clicked'),
-                      duration: Duration(seconds: 1),
-                    ),
-                  );
-                },
-                style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF27421D),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(28),
-                  ),
-                ),
-                label: const Text(
-                  'Edit Profile',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-                ),
-                icon: const Icon(Icons.edit_note, size: 20),
-              ),
-            ),
-            const SizedBox(height: 20),
-          ],
-        ),
-      ),
     );
   }
 
@@ -163,37 +227,130 @@ class ProfileScreen extends StatelessWidget {
   }) {
     return Card(
       color: const Color(0xFFFAFCF5),
-      margin: const EdgeInsets.symmetric(vertical: 5),
+      margin: const EdgeInsets.symmetric(vertical: 4),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(16),
         side: const BorderSide(color: Color(0xFFE2E9D4), width: 1),
       ),
       child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
         leading: Container(
-          width: 44,
-          height: 44,
+          width: 40,
+          height: 40,
           decoration: BoxDecoration(
             color: const Color(0xFFEAF1DB),
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(12),
           ),
-          child: Icon(icon, color: const Color(0xFF27421D), size: 22),
+          child: Icon(icon, color: const Color(0xFF27421D), size: 20),
         ),
         title: Text(
           title,
           style: const TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.bold,
-            color: Color(0xFF27421D),
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: Color(0xFF5A7250),
           ),
         ),
         subtitle: Text(
           subtitle,
-          style: const TextStyle(fontSize: 13, color: Color(0xFF5A7250)),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.bold,
+            color: Color(0xFF27421D),
+          ),
         ),
-        trailing: const Icon(Icons.chevron_right, color: Color(0xFF7A936A)),
-        onTap: () {},
       ),
+    );
+  }
+
+  void _showEditNameDialog(BuildContext context, String currentName) {
+    final controller = TextEditingController(text: currentName);
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          backgroundColor: const Color(0xFFFAFCF5),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Text(
+            'Edit Name',
+            style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF27421D)),
+          ),
+          content: TextField(
+            controller: controller,
+            textCapitalization: TextCapitalization.words,
+            decoration: InputDecoration(
+              labelText: 'Full Name',
+              filled: true,
+              fillColor: Colors.white,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel', style: TextStyle(color: Color(0xFF5A7250))),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF27421D),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              onPressed: () async {
+                final newName = controller.text.trim();
+                if (newName.isNotEmpty) {
+                  Navigator.pop(ctx);
+                  await AuthService.instance.updateDisplayName(newName);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Profile updated successfully.')),
+                    );
+                  }
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _confirmSignOut(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          backgroundColor: const Color(0xFFFAFCF5),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Text(
+            'Sign Out',
+            style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF27421D)),
+          ),
+          content: const Text(
+            'Are you sure you want to sign out of your account?',
+            style: TextStyle(fontSize: 14, color: Color(0xFF5A7250)),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel', style: TextStyle(color: Color(0xFF5A7250))),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.red.shade700,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                await AuthService.instance.signOut();
+              },
+              child: const Text('Sign Out'),
+            ),
+          ],
+        );
+      },
     );
   }
 }

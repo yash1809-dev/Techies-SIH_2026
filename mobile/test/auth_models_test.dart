@@ -1,0 +1,145 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:app/models/user_profile.dart';
+import 'package:app/models/detection_record.dart';
+import 'package:app/models/user_settings.dart';
+import 'package:app/models/rag_models.dart';
+import 'package:app/services/auth_service.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+
+void main() {
+  group('Auth & User Data Architecture Tests', () {
+    test('UserProfile model serialization and immutability', () {
+      final now = DateTime(2026, 8, 25, 10, 0, 0);
+      final profile = UserProfile(
+        uid: 'test_uid_12345',
+        name: 'Ramesh Patel',
+        email: 'ramesh@farm.in',
+        phone: '+91 9876543210',
+        location: 'Nagpur, Maharashtra',
+        preferredLanguage: 'Hindi',
+        role: 'Farmer',
+        createdAt: now,
+        updatedAt: now,
+      );
+
+      final map = profile.toMap();
+      expect(map['uid'], 'test_uid_12345');
+      expect(map['name'], 'Ramesh Patel');
+      expect(map['email'], 'ramesh@farm.in');
+      expect(map['phone'], '+91 9876543210');
+      expect(map['location'], 'Nagpur, Maharashtra');
+      expect(map['preferredLanguage'], 'Hindi');
+
+      final reconstructed = UserProfile.fromMap(map, 'test_uid_12345');
+      expect(reconstructed.uid, 'test_uid_12345');
+      expect(reconstructed.name, 'Ramesh Patel');
+      expect(reconstructed.email, 'ramesh@farm.in');
+
+      final updated = profile.copyWith(name: 'Ramesh K. Patel');
+      expect(updated.name, 'Ramesh K. Patel');
+      expect(updated.email, 'ramesh@farm.in');
+    });
+
+    test('DetectionRecord model serialization and status handling', () {
+      final now = DateTime(2026, 8, 25, 11, 30, 0);
+      final record = DetectionRecord(
+        id: 'det_987',
+        userId: 'test_uid_12345',
+        crop: 'Soybean',
+        prediction: 'soybean_whitefly',
+        condition: 'Whitefly',
+        confidence: 0.945,
+        margin: 0.12,
+        blurScore: 1850.5,
+        status: 'validTarget',
+        imageUrl: '/images/leaf1.jpg',
+        notes: 'Observed on lower leaves',
+        createdAt: now,
+      );
+
+      expect(record.isValid, isTrue);
+      expect(record.confidencePercentage, '94.5%');
+      expect(record.displayTitle, 'Soybean • Whitefly');
+
+      final map = record.toMap();
+      expect(map['id'], 'det_987');
+      expect(map['userId'], 'test_uid_12345');
+      expect(map['crop'], 'Soybean');
+      expect(map['confidence'], 0.945);
+
+      final reconstructed = DetectionRecord.fromMap(map, 'det_987');
+      expect(reconstructed.userId, 'test_uid_12345');
+      expect(reconstructed.condition, 'Whitefly');
+      expect(reconstructed.status, 'validTarget');
+    });
+
+    test('UserSettings model correctly stores thresholds and preferences', () {
+      final now = DateTime(2026, 8, 25);
+      final settings = UserSettings(
+        userId: 'test_uid_12345',
+        confidenceThreshold: 0.60,
+        marginThreshold: 0.08,
+        blurThreshold: 1300.0,
+        blurCheckEnabled: true,
+        preferredLanguage: 'Marathi',
+        updatedAt: now,
+      );
+
+      final map = settings.toMap();
+      expect(map['userId'], 'test_uid_12345');
+      expect(map['confidenceThreshold'], 0.60);
+      expect(map['marginThreshold'], 0.08);
+
+      final fromMap = UserSettings.fromMap(map, 'test_uid_12345');
+      expect(fromMap.confidenceThreshold, 0.60);
+      expect(fromMap.marginThreshold, 0.08);
+      expect(fromMap.preferredLanguage, 'Marathi');
+    });
+
+    test('RagConversation and RagMessage models serialize correctly', () {
+      final now = DateTime(2026, 8, 25);
+      final convo = RagConversation(
+        id: 'conv_123',
+        userId: 'test_uid_12345',
+        title: 'Soybean pest advisory',
+        detectionId: 'det_987',
+        createdAt: now,
+        updatedAt: now,
+      );
+
+      final msg = RagMessage(
+        id: 'msg_1',
+        conversationId: 'conv_123',
+        sender: 'assistant',
+        text: 'Apply neem oil spray early morning.',
+        retrievedSources: ['ICAR Soybean Pest Guide (2025)'],
+        timestamp: now,
+      );
+
+      final convoMap = convo.toMap();
+      expect(convoMap['title'], 'Soybean pest advisory');
+      expect(convoMap['detectionId'], 'det_987');
+
+      final msgMap = msg.toMap();
+      expect(msgMap['sender'], 'assistant');
+      expect(msgMap['retrievedSources'], contains('ICAR Soybean Pest Guide (2025)'));
+    });
+
+    test('AuthService error message translations provide clean user-friendly descriptions', () {
+      final ex1 = FirebaseAuthException(code: 'user-not-found');
+      expect(AuthService.getFriendlyErrorMessage(ex1), 'No user found with this email address.');
+
+      final ex2 = FirebaseAuthException(code: 'wrong-password');
+      expect(AuthService.getFriendlyErrorMessage(ex2), 'Incorrect password. Please try again.');
+
+      final ex3 = FirebaseAuthException(code: 'weak-password');
+      expect(AuthService.getFriendlyErrorMessage(ex3), 'The password is too weak. Please use at least 8 characters.');
+
+      final ex4 = FirebaseAuthException(code: 'email-already-in-use');
+      expect(AuthService.getFriendlyErrorMessage(ex4), 'An account already exists for this email address.');
+
+      final ex5 = FirebaseAuthException(code: 'network-request-failed');
+      expect(AuthService.getFriendlyErrorMessage(ex5), 'Network error. Please check your internet connection.');
+    });
+  });
+}

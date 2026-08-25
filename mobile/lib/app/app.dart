@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../screens/main_navigation_screen.dart';
+import '../screens/auth/auth_gate.dart';
 import 'theme/app_theme.dart';
 
 class App extends StatelessWidget {
@@ -8,10 +8,10 @@ class App extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Mobile App',
+      title: 'Krishi AI',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
-      home: const MainNavigationScreen(),
+      home: const AuthGate(),
     );
   }
 }

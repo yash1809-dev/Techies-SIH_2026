@@ -2,6 +2,13 @@ import 'dart:io';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
+import '../../../models/detection_record.dart';
+import '../../../models/prediction_result.dart';
+import '../../../services/auth_service.dart';
+import '../../../services/camera_service.dart';
+import '../../../services/detection_repository.dart';
+import '../../../services/ml_inference_service.dart';
+import 'widgets/prediction_card.dart';
 
 enum CameraPermissionState {
   initial,
@@ -21,15 +28,18 @@ class ScanScreen extends StatefulWidget {
 }
 
 class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
-  List<CameraDescription> _availableCameras = [];
-  CameraController? _cameraController;
-  int _selectedCameraIndex = 0;
+  final CameraService _cameraService = CameraService();
+  final MLInferenceService _mlService = MLInferenceService();
 
   CameraPermissionState _permissionState = CameraPermissionState.initial;
-  bool _isCameraInitialized = false;
-  bool _isTakingPicture = false;
-  bool _isPreviewActive = true;
   String? _statusMessage;
+
+  // ML inference states
+  PredictionResult? _livePredictionResult;
+  PredictionResult? _capturedPredictionResult;
+  bool _isLiveInferring = false;
+  bool _isDeepInferring = false;
+  bool _isLiveScanEnabled = true;
 
   XFile? _capturedImage;
   Map<String, dynamic>? _capturedImageMetadata;
@@ -38,47 +48,51 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _initializeCameraWorkflow();
+    _cameraService.addListener(_onCameraServiceUpdated);
+    _initializeServices();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _disposeCameraController();
+    _cameraService.removeListener(_onCameraServiceUpdated);
+    _cameraService.dispose();
+    _mlService.dispose();
     super.dispose();
+  }
+
+  void _onCameraServiceUpdated() {
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final CameraController? controller = _cameraController;
-    if (controller == null || !controller.value.isInitialized) {
-      return;
-    }
+    if (!_cameraService.isInitialized) return;
 
     if (state == AppLifecycleState.inactive) {
-      _disposeCameraController();
+      _cameraService.stopImageStream();
     } else if (state == AppLifecycleState.resumed) {
-      if (_permissionState == CameraPermissionState.granted &&
-          _isPreviewActive) {
-        _initCurrentCamera();
+      if (_permissionState == CameraPermissionState.granted) {
+        _startLiveCameraFeed();
       }
     }
   }
 
-  Future<void> _disposeCameraController() async {
-    if (_cameraController != null) {
-      final oldController = _cameraController;
-      _cameraController = null;
-      if (mounted) {
-        setState(() {
-          _isCameraInitialized = false;
-        });
-      }
-      await oldController?.dispose();
+  Future<void> _initializeServices() async {
+    // 1. Initialize ML model
+    try {
+      await _mlService.initialize();
+    } catch (e) {
+      debugPrint('[ScanScreen] ML initialization warning: $e');
     }
+
+    // 2. Initialize Camera permissions & hardware
+    await _checkAndRequestCameraPermission();
   }
 
-  Future<void> _initializeCameraWorkflow() async {
+  Future<void> _checkAndRequestCameraPermission() async {
     setState(() {
       _permissionState = CameraPermissionState.requesting;
       _statusMessage = 'Checking camera permission...';
@@ -120,16 +134,17 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
     });
 
     try {
-      _availableCameras = await availableCameras();
-      if (_availableCameras.isEmpty) {
+      await _cameraService.initializeCameras();
+
+      if (_cameraService.cameras.isEmpty) {
         setState(() {
           _permissionState = CameraPermissionState.unavailable;
-          _statusMessage = 'No camera device detected on this hardware.';
+          _statusMessage = 'No camera hardware detected on this device.';
         });
         return;
       }
 
-      await _initCurrentCamera();
+      await _startLiveCameraFeed();
     } catch (e) {
       setState(() {
         _permissionState = CameraPermissionState.error;
@@ -138,113 +153,139 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _initCurrentCamera() async {
-    if (_availableCameras.isEmpty) return;
+  Future<void> _startLiveCameraFeed() async {
+    if (!_cameraService.isInitialized) return;
 
-    await _disposeCameraController();
+    if (_isLiveScanEnabled && !_cameraService.isStreaming) {
+      await _cameraService.startImageStream(_handleLiveCameraFrame);
+    }
+  }
 
-    final camera = _availableCameras[_selectedCameraIndex];
-    final controller = CameraController(
-      camera,
-      ResolutionPreset.medium,
-      enableAudio: false,
-      imageFormatGroup: ImageFormatGroup.jpeg,
-    );
-
-    _cameraController = controller;
+  /// Throttled callback receiving live camera frames from CameraService (~2 frames/sec)
+  Future<void> _handleLiveCameraFrame(CameraImage image) async {
+    if (!mounted || !_isLiveScanEnabled) return;
 
     try {
-      await controller.initialize();
+      setState(() {
+        _isLiveInferring = true;
+      });
+
+      final result = await _mlService.classifyCameraImage(image);
+
       if (mounted) {
         setState(() {
-          _isCameraInitialized = true;
-          _isPreviewActive = true;
-          _statusMessage = null;
+          _livePredictionResult = result;
+          _isLiveInferring = false;
         });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
-          _isCameraInitialized = false;
-          _statusMessage = 'Failed to initialize camera preview: $e';
+          _isLiveInferring = false;
         });
       }
     }
   }
 
-  Future<void> _toggleCameraPreview() async {
-    if (_isPreviewActive) {
-      await _disposeCameraController();
-      setState(() {
-        _isPreviewActive = false;
-      });
-    } else {
-      setState(() {
-        _isPreviewActive = true;
-      });
-      await _initCurrentCamera();
-    }
-  }
-
-  Future<void> _switchCamera() async {
-    if (_availableCameras.length < 2) return;
+  Future<void> _toggleLiveScan() async {
     setState(() {
-      _selectedCameraIndex =
-          (_selectedCameraIndex + 1) % _availableCameras.length;
+      _isLiveScanEnabled = !_isLiveScanEnabled;
     });
-    await _initCurrentCamera();
+
+    if (_isLiveScanEnabled) {
+      await _cameraService.startImageStream(_handleLiveCameraFrame);
+    } else {
+      await _cameraService.stopImageStream();
+      setState(() {
+        _livePredictionResult = null;
+        _isLiveInferring = false;
+      });
+    }
   }
 
-  Future<void> _capturePhoto() async {
-    final controller = _cameraController;
-    if (controller == null ||
-        !controller.value.isInitialized ||
-        _isTakingPicture) {
-      return;
-    }
+  Future<void> _capturePhotoAndDeepScan() async {
+    if (!_cameraService.isInitialized || _cameraService.isTakingPicture) return;
 
     try {
       setState(() {
-        _isTakingPicture = true;
+        _isDeepInferring = true;
       });
 
-      final XFile imageFile = await controller.takePicture();
+      final XFile? imageFile = await _cameraService.capturePhoto();
+      if (imageFile == null) {
+        setState(() {
+          _isDeepInferring = false;
+        });
+        return;
+      }
+
       final File file = File(imageFile.path);
       final int fileSizeBytes = await file.length();
       final DateTime timestamp = DateTime.now();
 
-      // Read image metadata (dimensions & file info) modularly for future ML consumer
+      // Read image metadata
       final metadata = {
         'path': imageFile.path,
         'name': imageFile.name,
         'timestamp': timestamp.toIso8601String(),
         'fileSizeBytes': fileSizeBytes,
-        'lensDirection': controller.description.lensDirection.name,
-        'resolutionPreset': controller.resolutionPreset.name,
+        'resolutionPreset': _cameraService.controller?.resolutionPreset.name ?? 'medium',
       };
+
+      // Run high-resolution deep classification
+      final prediction = await _mlService.classifyImageFile(file);
+
+      // Save to authenticated user's private detection history
+      final currentUid = AuthService.instance.currentUid;
+      if (currentUid != null) {
+        try {
+          final record = DetectionRecord(
+            id: '',
+            userId: currentUid,
+            crop: prediction.crop,
+            prediction: prediction.predictedClass,
+            condition: prediction.condition,
+            confidence: prediction.confidence,
+            margin: prediction.margin,
+            blurScore: prediction.blurScore,
+            status: prediction.state.name,
+            imageUrl: imageFile.path,
+            createdAt: DateTime.now(),
+          );
+          await DetectionRepository.instance.saveDetection(record);
+        } catch (_) {
+          // Gracefully continue if Firestore is offline
+        }
+      }
 
       if (mounted) {
         setState(() {
           _capturedImage = imageFile;
           _capturedImageMetadata = metadata;
-          _isTakingPicture = false;
+          _capturedPredictionResult = prediction;
+          _isDeepInferring = false;
         });
 
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Image captured successfully!'),
-            duration: Duration(seconds: 2),
+          SnackBar(
+            content: Text(
+              prediction.isValid
+                  ? 'Diagnosis: ${prediction.displayTitle} (${prediction.confidencePercentage})'
+                  : '${prediction.displayTitle}: ${prediction.displaySubtitle}',
+            ),
+            duration: const Duration(seconds: 3),
+            backgroundColor: prediction.statusColor,
           ),
         );
       }
     } catch (e) {
       if (mounted) {
         setState(() {
-          _isTakingPicture = false;
+          _isDeepInferring = false;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to capture photo: $e'),
+            content: Text('Classification failed: $e'),
             backgroundColor: Colors.red,
           ),
         );
@@ -256,16 +297,200 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
     setState(() {
       _capturedImage = null;
       _capturedImageMetadata = null;
+      _capturedPredictionResult = null;
     });
+
+    // Re-enable live stream if active
+    if (_isLiveScanEnabled && !_cameraService.isStreaming) {
+      _cameraService.startImageStream(_handleLiveCameraFrame);
+    }
+  }
+
+  void _showConfidenceThresholdDialog() {
+    double currentConf = _mlService.confidenceThreshold;
+    double currentMargin = _mlService.marginThreshold;
+    double currentBlur = _mlService.blurThreshold;
+    bool blurEnabled = _mlService.isBlurCheckEnabled;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFFFAFCF5),
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 24.0,
+                right: 24.0,
+                top: 24.0,
+                bottom: MediaQuery.of(context).viewInsets.bottom + 24.0,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'V4 Rejection Parameters',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF27421D),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF27421D),
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: const Text(
+                            'V4 Rules',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+
+                    // 1. Confidence Threshold
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Confidence Threshold',
+                          style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                        ),
+                        Text(
+                          '${(currentConf * 100).toInt()}%',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontFamily: 'monospace',
+                            color: Color(0xFF27421D),
+                          ),
+                        ),
+                      ],
+                    ),
+                    SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        activeTrackColor: const Color(0xFF27421D),
+                        thumbColor: const Color(0xFF27421D),
+                      ),
+                      child: Slider(
+                        value: currentConf,
+                        min: 0.30,
+                        max: 0.90,
+                        divisions: 12,
+                        onChanged: (val) {
+                          setSheetState(() => currentConf = val);
+                          setState(() => _mlService.confidenceThreshold = val);
+                        },
+                      ),
+                    ),
+
+                    // 2. Margin Threshold
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Top-1 / Top-2 Margin',
+                          style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                        ),
+                        Text(
+                          '${(currentMargin * 100).toInt()}%',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontFamily: 'monospace',
+                            color: Color(0xFF27421D),
+                          ),
+                        ),
+                      ],
+                    ),
+                    SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        activeTrackColor: const Color(0xFF27421D),
+                        thumbColor: const Color(0xFF27421D),
+                      ),
+                      child: Slider(
+                        value: currentMargin,
+                        min: 0.01,
+                        max: 0.20,
+                        divisions: 19,
+                        onChanged: (val) {
+                          setSheetState(() => currentMargin = val);
+                          setState(() => _mlService.marginThreshold = val);
+                        },
+                      ),
+                    ),
+
+                    // 3. Blur Quality Check
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Blur / Image Quality Filter',
+                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                      ),
+                      subtitle: Text(
+                        'Threshold: ${currentBlur.toInt()} Laplacian variance',
+                        style: const TextStyle(fontSize: 12, color: Color(0xFF5A7250)),
+                      ),
+                      value: blurEnabled,
+                      activeThumbColor: const Color(0xFF27421D),
+                      onChanged: (val) {
+                        setSheetState(() => blurEnabled = val);
+                        setState(() => _mlService.isBlurCheckEnabled = val);
+                      },
+                    ),
+
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF27421D),
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                        ),
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text('Apply Parameters'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    // Current active prediction to display in diagnostics card
+    final activeResult = _capturedPredictionResult ?? _livePredictionResult;
+
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
         title: const Text(
-          'Scan',
+          'Crop & Pest Scanner',
           style: TextStyle(
             color: Color(0xFF27421D),
             fontWeight: FontWeight.bold,
@@ -274,29 +499,33 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
         ),
         centerTitle: true,
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 16.0),
-            child: Container(
-              width: 40,
-              height: 40,
-              decoration: const BoxDecoration(
-                shape: BoxShape.circle,
-                color: Color(0xFF27421D),
+          // Flash toggle
+          if (_permissionState == CameraPermissionState.granted &&
+              _cameraService.isInitialized)
+            IconButton(
+              icon: Icon(
+                _cameraService.isFlashOn ? Icons.flash_on : Icons.flash_off,
+                color: const Color(0xFF27421D),
               ),
+              tooltip: 'Toggle Flashlight',
+              onPressed: _cameraService.toggleFlash,
+            ),
+          // Threshold settings
+          IconButton(
+            icon: const Icon(Icons.tune, color: Color(0xFF27421D)),
+            tooltip: 'Confidence Settings',
+            onPressed: _showConfidenceThresholdDialog,
+          ),
+          // Camera Switch
+          if (_cameraService.cameras.length > 1)
+            Padding(
+              padding: const EdgeInsets.only(right: 12.0),
               child: IconButton(
-                padding: EdgeInsets.zero,
-                icon: const Icon(Icons.refresh, color: Colors.white, size: 22),
-                tooltip: 'Switch / Refresh Camera',
-                onPressed: () {
-                  if (_availableCameras.length > 1 && _isPreviewActive) {
-                    _switchCamera();
-                  } else {
-                    _initializeCameraWorkflow();
-                  }
-                },
+                icon: const Icon(Icons.flip_camera_ios, color: Color(0xFF27421D)),
+                tooltip: 'Switch Camera',
+                onPressed: _cameraService.switchCamera,
               ),
             ),
-          ),
         ],
       ),
       body: SingleChildScrollView(
@@ -304,23 +533,27 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Live Camera Viewport
+            // 1. Live Camera Viewport with Real-Time Scanning Overlays
             _buildCameraViewport(),
+            const SizedBox(height: 14),
+
+            // 2. Camera Action & Inference Mode Controls
+            _buildCameraControls(),
             const SizedBox(height: 16),
 
-            // Camera Action Buttons
-            _buildCameraControls(),
-            const SizedBox(height: 20),
-
-            // Captured Image Display & Metadata (if captured)
+            // 3. Captured Image Preview (if present)
             if (_capturedImage != null) ...[
               _buildCapturedImageSection(),
-              const SizedBox(height: 20),
+              const SizedBox(height: 16),
             ],
 
-            // Scan Results / ML Future Integration Section
-            _buildScanResultsSection(),
-            const SizedBox(height: 16),
+            // 4. Diagnostic Card & 7-Class Probability Visualizer
+            PredictionCard(
+              result: activeResult,
+              isInferring: _isLiveInferring || _isDeepInferring,
+              onAdjustThreshold: _showConfidenceThresholdDialog,
+            ),
+            const SizedBox(height: 20),
           ],
         ),
       ),
@@ -330,31 +563,24 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
   Widget _buildCameraViewport() {
     final theme = Theme.of(context);
 
-    // 1. Permission requesting
+    // Permission requesting
     if (_permissionState == CameraPermissionState.requesting) {
-      return Container(
-        height: 350,
-        decoration: BoxDecoration(
-          color: const Color(0xFF1F3D17),
-          borderRadius: BorderRadius.circular(24),
-        ),
-        child: const Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              CircularProgressIndicator(color: Colors.white),
-              SizedBox(height: 16),
-              Text(
-                'Checking camera permissions...',
-                style: TextStyle(color: Colors.white),
-              ),
-            ],
-          ),
+      return _buildPlaceholderContainer(
+        child: const Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            CircularProgressIndicator(color: Colors.white),
+            SizedBox(height: 16),
+            Text(
+              'Checking camera permissions...',
+              style: TextStyle(color: Colors.white),
+            ),
+          ],
         ),
       );
     }
 
-    // 2. Permission denied
+    // Permission denied
     if (_permissionState == CameraPermissionState.denied) {
       return Container(
         padding: const EdgeInsets.all(20),
@@ -382,13 +608,13 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
             ),
             const SizedBox(height: 8),
             Text(
-              'Camera permission is required to scan your crop.',
+              'Camera access is required for real-time crop disease detection.',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium,
             ),
             const SizedBox(height: 16),
             FilledButton.icon(
-              onPressed: _initializeCameraWorkflow,
+              onPressed: _checkAndRequestCameraPermission,
               icon: const Icon(Icons.refresh),
               label: const Text('Grant Camera Permission'),
             ),
@@ -397,7 +623,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
       );
     }
 
-    // 3. Permission permanently denied
+    // Permission permanently denied
     if (_permissionState == CameraPermissionState.permanentlyDenied) {
       return Container(
         padding: const EdgeInsets.all(20),
@@ -425,15 +651,13 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
             ),
             const SizedBox(height: 8),
             Text(
-              'Permission is disabled. Please enable it from your device settings.',
+              'Camera permission is disabled in system settings. Please enable it to proceed.',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium,
             ),
             const SizedBox(height: 16),
             FilledButton.icon(
-              onPressed: () async {
-                await openAppSettings();
-              },
+              onPressed: () => openAppSettings(),
               icon: const Icon(Icons.open_in_new),
               label: const Text('Open Settings'),
             ),
@@ -442,178 +666,212 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
       );
     }
 
-    // 4. Unavailable camera
+    // Hardware unavailable or error
     if (_permissionState == CameraPermissionState.unavailable ||
         _permissionState == CameraPermissionState.error) {
-      return Container(
-        height: 350,
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: const Color(0xFF1F3D17),
-          borderRadius: BorderRadius.circular(24),
-        ),
-        child: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(
-                Icons.warning_amber_rounded,
-                size: 48,
-                color: Colors.orangeAccent,
+      return _buildPlaceholderContainer(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.warning_amber_rounded, size: 48, color: Colors.orangeAccent),
+            const SizedBox(height: 12),
+            Text(
+              _statusMessage ?? 'Camera unavailable on this device.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _checkAndRequestCameraPermission,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.white,
+                side: const BorderSide(color: Colors.white),
               ),
-              const SizedBox(height: 12),
-              Text(
-                _statusMessage ?? 'Camera unavailable on this device.',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: _initializeCameraWorkflow,
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  side: const BorderSide(color: Colors.white),
-                ),
-                icon: const Icon(Icons.refresh),
-                label: const Text('Retry'),
-              ),
-            ],
-          ),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+            ),
+          ],
         ),
       );
     }
 
-    // 5. Live Camera Preview when granted
-    if (_permissionState == CameraPermissionState.granted) {
-      if (!_isPreviewActive) {
-        return Container(
-          height: 360,
-          decoration: BoxDecoration(
-            color: const Color(0xFF1F3D17),
-            borderRadius: BorderRadius.circular(24),
-          ),
-          child: Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(
-                  Icons.videocam_off_outlined,
-                  size: 52,
-                  color: Colors.white70,
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Camera Preview Paused',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Tap "Resume" below to reactivate preview',
-                  style: TextStyle(color: Colors.white70, fontSize: 13),
-                ),
-              ],
-            ),
-          ),
-        );
-      }
+    // Active Camera Preview
+    if (_cameraService.isInitialized && _cameraService.controller != null) {
+      return Container(
+        height: 360,
+        decoration: BoxDecoration(
+          color: const Color(0xFF1D3B16),
+          borderRadius: BorderRadius.circular(24),
+        ),
+        padding: const EdgeInsets.all(8),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              CameraPreview(_cameraService.controller!),
 
-      if (_isCameraInitialized && _cameraController != null) {
-        return Container(
-          height: 360,
-          decoration: BoxDecoration(
-            color: const Color(0xFF1D3B16),
-            borderRadius: BorderRadius.circular(24),
-          ),
-          padding: const EdgeInsets.all(10),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(18),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                CameraPreview(_cameraController!),
-                // Viewfinder scanning overlay guide
-                Positioned.fill(
-                  child: Container(
-                    margin: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.85),
-                        width: 1.8,
-                      ),
-                      borderRadius: BorderRadius.circular(16),
+              // Viewfinder scanning target guide
+              Positioned.fill(
+                child: Container(
+                  margin: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: _livePredictionResult?.statusColor.withValues(alpha: 0.85) ??
+                          Colors.white.withValues(alpha: 0.7),
+                      width: 2.0,
                     ),
+                    borderRadius: BorderRadius.circular(18),
                   ),
                 ),
-                // Live camera feed visual tag badge
+              ),
+
+              // Live Status Tag (Top-left)
+              Positioned(
+                top: 14,
+                left: 14,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _isLiveScanEnabled
+                              ? const Color(0xFF66BB6A)
+                              : Colors.orange,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _isLiveScanEnabled ? 'Live ML Scanning' : 'Preview Paused',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // Live Inference Overlay Banner (Bottom)
+              if (_isLiveScanEnabled && _livePredictionResult != null)
                 Positioned(
-                  bottom: 22,
-                  left: 22,
+                  bottom: 12,
+                  left: 12,
+                  right: 12,
                   child: Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
+                      horizontal: 14,
+                      vertical: 10,
                     ),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.55),
-                      borderRadius: BorderRadius.circular(20),
+                      color: Colors.black.withValues(alpha: 0.78),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: _livePredictionResult!.statusColor.withValues(alpha: 0.8),
+                        width: 1.2,
+                      ),
                     ),
                     child: Row(
-                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: const BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: Color(0xFF66BB6A),
-                          ),
+                        Icon(
+                          _livePredictionResult!.statusIcon,
+                          color: _livePredictionResult!.statusColor,
+                          size: 20,
                         ),
                         const SizedBox(width: 8),
-                        Text(
-                          'Live Camera Feed (${_cameraController!.resolutionPreset.name})',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _livePredictionResult!.displayTitle,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              Text(
+                                _livePredictionResult!.displaySubtitle,
+                                style: TextStyle(
+                                  color: _livePredictionResult!.isConfident
+                                      ? Colors.white70
+                                      : Colors.orangeAccent,
+                                  fontSize: 11,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
                           ),
                         ),
+                        if (_livePredictionResult!.isConfident)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _livePredictionResult!.statusColor,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              _livePredictionResult!.confidencePercentage,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                   ),
                 ),
-              ],
-            ),
-          ),
-        );
-      }
-
-      return Container(
-        height: 360,
-        decoration: BoxDecoration(
-          color: const Color(0xFF1F3D17),
-          borderRadius: BorderRadius.circular(24),
-        ),
-        child: const Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              CircularProgressIndicator(color: Colors.white),
-              SizedBox(height: 12),
-              Text(
-                'Starting camera preview...',
-                style: TextStyle(color: Colors.white),
-              ),
             ],
           ),
         ),
       );
     }
 
-    return const SizedBox.shrink();
+    return _buildPlaceholderContainer(
+      child: const Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          CircularProgressIndicator(color: Colors.white),
+          SizedBox(height: 12),
+          Text(
+            'Starting camera preview...',
+            style: TextStyle(color: Colors.white),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPlaceholderContainer({required Widget child}) {
+    return Container(
+      height: 360,
+      decoration: BoxDecoration(
+        color: const Color(0xFF1F3D17),
+        borderRadius: BorderRadius.circular(24),
+      ),
+      child: Center(child: child),
+    );
   }
 
   Widget _buildCameraControls() {
@@ -621,14 +879,16 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
       return const SizedBox.shrink();
     }
 
+    final isCapturing = _cameraService.isTakingPicture || _isDeepInferring;
+
     return Row(
       children: [
-        // Capture Photo Button
+        // Capture & Deep Scan Button
         Expanded(
+          flex: 3,
           child: FilledButton.icon(
-            onPressed:
-                (_isCameraInitialized && _isPreviewActive && !_isTakingPicture)
-                ? _capturePhoto
+            onPressed: (_cameraService.isInitialized && !isCapturing)
+                ? _capturePhotoAndDeepScan
                 : null,
             style: FilledButton.styleFrom(
               backgroundColor: const Color(0xFF27421D),
@@ -638,7 +898,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
                 borderRadius: BorderRadius.circular(28),
               ),
             ),
-            icon: _isTakingPicture
+            icon: isCapturing
                 ? const SizedBox(
                     width: 18,
                     height: 18,
@@ -648,15 +908,16 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
                     ),
                   )
                 : const Icon(Icons.camera_alt_outlined),
-            label: Text(_isTakingPicture ? 'Capturing...' : 'Capture Image'),
+            label: Text(isCapturing ? 'Analyzing Crop...' : 'Capture Image'),
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 10),
 
-        // Pause/Resume toggle
+        // Live Scan Toggle Button
         Expanded(
+          flex: 2,
           child: OutlinedButton.icon(
-            onPressed: _toggleCameraPreview,
+            onPressed: _toggleLiveScan,
             style: OutlinedButton.styleFrom(
               foregroundColor: const Color(0xFF27421D),
               side: const BorderSide(color: Color(0xFF27421D), width: 1.5),
@@ -665,8 +926,11 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
                 borderRadius: BorderRadius.circular(28),
               ),
             ),
-            icon: Icon(_isPreviewActive ? Icons.pause : Icons.play_arrow),
-            label: Text(_isPreviewActive ? 'Pause' : 'Resume'),
+            icon: Icon(
+              _isLiveScanEnabled ? Icons.sensors : Icons.sensors_off,
+              size: 20,
+            ),
+            label: Text(_isLiveScanEnabled ? 'Live: ON' : 'Live: OFF'),
           ),
         ),
       ],
@@ -674,14 +938,15 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildCapturedImageSection() {
-    final theme = Theme.of(context);
     final metadata = _capturedImageMetadata;
+    final prediction = _capturedPredictionResult;
 
     return Card(
       color: const Color(0xFFFAFCF5),
+      elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
-        side: const BorderSide(color: Color(0xFFE2E9D4), width: 1),
+        side: const BorderSide(color: Color(0xFFE2E9D4), width: 1.2),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -696,7 +961,11 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
                 color: Color(0xFF27421D),
               ),
             ),
-            subtitle: Text('Saved at ${metadata?['timestamp'] ?? ''}'),
+            subtitle: Text(
+              prediction != null
+                  ? 'Diagnosis: ${prediction.displayTitle}'
+                  : 'Saved at ${metadata?['timestamp'] ?? ''}',
+            ),
             trailing: IconButton(
               icon: const Icon(Icons.close),
               tooltip: 'Clear image',
@@ -706,105 +975,10 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
           if (_capturedImage != null)
             Image.file(
               File(_capturedImage!.path),
-              height: 220,
+              height: 200,
               fit: BoxFit.cover,
             ),
-          Padding(
-            padding: const EdgeInsets.all(14.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Image Metadata for ML Pipeline:',
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: const Color(0xFF27421D),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '• Path: ${_capturedImage?.path}\n'
-                  '• Size: ${((metadata?['fileSizeBytes'] ?? 0) / 1024).toStringAsFixed(1)} KB\n'
-                  '• Lens: ${metadata?['lensDirection']}\n'
-                  '• Geolocation Hook: Available for GPS coordinate tagging',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: const Color(0xFF5A7250),
-                    fontFamily: 'monospace',
-                  ),
-                ),
-              ],
-            ),
-          ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildScanResultsSection() {
-    return Card(
-      color: const Color(0xFFFAFCF5),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: const BorderSide(color: Color(0xFFE2E9D4), width: 1),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(18.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFE5ECCF),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(
-                    Icons.eco_outlined,
-                    color: Color(0xFF27421D),
-                    size: 22,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                const Text(
-                  'Scan Diagnostics & Analysis',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF27421D),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              decoration: BoxDecoration(
-                color: const Color(0xFFEAF1DB),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Text(
-                'ML analysis will be connected here.',
-                style: TextStyle(
-                  fontStyle: FontStyle.italic,
-                  color: Color(0xFF38572A),
-                  fontSize: 14,
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'Once independent ML/CV modules are integrated, disease and pest classification will consume the captured frame/image directly.',
-              style: TextStyle(
-                color: Color(0xFF5A7250),
-                fontSize: 13,
-                height: 1.35,
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
