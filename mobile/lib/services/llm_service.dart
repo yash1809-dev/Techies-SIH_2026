@@ -1,19 +1,22 @@
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
+import 'package:flutter_gemma/flutter_gemma.dart';
 import '../config/app_config.dart';
+import 'llm_provisioning_service.dart';
 
-enum LlmStatus { unchecked, available, unavailable, generating }
+enum LlmStatus { uninitialized, ready, generating, unavailable }
 
-/// Calls the local Ollama server to generate text using Gemma 3 1B.
+/// Manages local, on-device Gemma 3 1B INT4 inference via Google LiteRT-LM (`dart:ffi`).
 ///
-/// Lazy-initialised — does not connect until first use.
-/// Falls back gracefully if Ollama is not running.
+/// Architecture:
+/// - Engine: LiteRtLmEngine (direct C++ FFI bindings, zero JNI overhead)
+/// - Backend: PreferredBackend.cpu (XNNPACK multi-threaded CPU)
+/// - Storage: application-private directory via flutter_gemma file system service
+/// - Network: ZERO (100% on-device local execution)
 ///
-/// Setup:
-///   brew install ollama   (or download from ollama.com)
-///   ollama serve
-///   ollama pull gemma3:1b
+/// Lifecycle:
+/// - Lazy initialization: weights loaded only on first inference request
+/// - Memory release: RAM released when leaving Assistant tab
+/// - Session isolation: clean session per query, safely closed in finally block
 class LlmService {
   static final LlmService _instance = LlmService._internal();
   factory LlmService() => _instance;
@@ -21,96 +24,111 @@ class LlmService {
 
   static LlmService get instance => _instance;
 
-  LlmStatus _status = LlmStatus.unchecked;
+  LlmStatus _status = LlmStatus.uninitialized;
+  InferenceModel? _model;
 
   LlmStatus get status => _status;
-  bool get isAvailable => _status == LlmStatus.available || _status == LlmStatus.generating;
+  bool get isAvailable => _status == LlmStatus.ready || _status == LlmStatus.generating;
 
-  /// Check whether Ollama is reachable and has the required model.
-  Future<bool> checkAvailability() async {
+  /// Lazy-initializes the on-device LiteRT-LM runtime using CPU backend.
+  Future<bool> initialize() async {
+    if (_model != null && _status == LlmStatus.ready) return true;
+
+    debugPrint('[GEMMA] model initialization started');
+
     try {
-      final response = await http
-          .get(Uri.parse('${AppConfig.ollamaBaseUrl}/api/tags'))
-          .timeout(const Duration(seconds: 5));
-
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        final models = (body['models'] as List<dynamic>? ?? [])
-            .map((m) => (m as Map<String, dynamic>)['name']?.toString() ?? '')
-            .toList();
-
-        final hasModel = models.any(
-          (name) => name.toLowerCase().contains(AppConfig.llmModel.split(':').first.toLowerCase()),
-        );
-
-        _status = hasModel ? LlmStatus.available : LlmStatus.unavailable;
-        debugPrint('[LlmService] Ollama models: $models. Target available: $hasModel');
-      } else {
+      final provisioned = await LlmProvisioningService.instance.checkModelStatus();
+      if (!provisioned) {
+        debugPrint('[GEMMA] model not provisioned on device — skipping init.');
         _status = LlmStatus.unavailable;
+        return false;
       }
-    } catch (e) {
-      debugPrint('[LlmService] Ollama not reachable: $e');
+
+      _model = await FlutterGemma.getActiveModel(
+        maxTokens: AppConfig.llmMaxTokens,
+        preferredBackend: PreferredBackend.cpu,
+      );
+
+      _status = LlmStatus.ready;
+      debugPrint('[GEMMA] model initialization completed (engine: LiteRT-LM / CPU, maxTokens: ${AppConfig.llmMaxTokens})');
+      debugPrint('[GEMMA] inference engine created');
+      return true;
+    } catch (e, stack) {
+      debugPrint('[GEMMA] initialization error: $e\n$stack');
+      _model = null;
       _status = LlmStatus.unavailable;
+      return false;
     }
-    return _status == LlmStatus.available;
   }
 
-  /// Generate a response for the given [prompt].
-  ///
-  /// Returns null if Ollama is unavailable or generation fails.
+  /// Generates agricultural advice fully on-device using local Gemma weights.
   Future<String?> generate(String prompt) async {
-    // Lazy availability check on first call
-    if (_status == LlmStatus.unchecked) {
-      await checkAvailability();
-    }
-    if (_status == LlmStatus.unavailable) {
-      debugPrint('[LlmService] Skipping generation — Ollama unavailable.');
-      return null;
+    if (_model == null) {
+      final ok = await initialize();
+      if (!ok || _model == null) {
+        debugPrint('[GEMMA] skipping generation — model not ready.');
+        return null;
+      }
     }
 
     _status = LlmStatus.generating;
     final stopwatch = Stopwatch()..start();
 
+    final approxTokens = (prompt.length / 4).round();
+    debugPrint('[GEMMA] prompt chars=${prompt.length}');
+    debugPrint('[GEMMA] approximate prompt tokens=$approxTokens');
+    debugPrint('[GEMMA] generation started');
+
+    InferenceModelSession? session;
+
     try {
-      final uri = Uri.parse('${AppConfig.ollamaBaseUrl}/api/generate');
-      final body = jsonEncode({
-        'model': AppConfig.llmModel,
-        'prompt': prompt,
-        'stream': false,
-        'options': {
-          'num_predict': AppConfig.llmMaxTokens,
-          'temperature': 0.3,   // Low temperature → more factual, consistent
-          'top_p': 0.9,
-          'stop': ['<end_of_turn>', '<eos>'],
-        },
-      });
+      session = await _model!.createSession();
+      debugPrint('[GEMMA] session created');
 
-      final response = await http
-          .post(
-            uri,
-            headers: {'Content-Type': 'application/json'},
-            body: body,
-          )
-          .timeout(AppConfig.llmTimeout);
+      await session.addQueryChunk(Message.text(text: prompt, isUser: true));
+      final response = await session.getResponse();
 
       stopwatch.stop();
+      _status = LlmStatus.ready;
 
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        final text = decoded['response'] as String? ?? '';
-        _status = LlmStatus.available;
-        debugPrint('[LlmService] Generated ${text.length} chars in ${stopwatch.elapsedMilliseconds}ms');
-        return text.trim().isEmpty ? null : text.trim();
-      } else {
-        debugPrint('[LlmService] HTTP ${response.statusCode}: ${response.body.substring(0, 200.clamp(0, response.body.length))}');
-        _status = LlmStatus.available; // Server is up, just failed this request
-        return null;
+      final text = response.trim();
+      if (text.isNotEmpty) {
+        debugPrint('[GEMMA] generation completed: ${text.length} chars in ${stopwatch.elapsedMilliseconds}ms');
+        return text;
       }
-    } catch (e) {
-      stopwatch.stop();
-      debugPrint('[LlmService] Generation error: $e');
-      _status = LlmStatus.unavailable;
       return null;
+    } catch (e, stack) {
+      stopwatch.stop();
+      debugPrint('[GEMMA] inference error: $e\n$stack');
+      _status = LlmStatus.ready;
+      return null;
+    } finally {
+      if (session != null) {
+        try {
+          await session.close();
+          debugPrint('[GEMMA] session disposed');
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Minimal diagnostic test sending "Hello" directly to the local model.
+  Future<String?> testMinimalPrompt(String testPrompt) async {
+    debugPrint('[GEMMA-DIAGNOSTIC] Running minimal test prompt: "$testPrompt"');
+    return generate(testPrompt);
+  }
+
+  /// Releases model weights from RAM when user leaves the Assistant screen.
+  Future<void> releaseMemory() async {
+    if (_model == null) return;
+    try {
+      debugPrint('[GEMMA] releasing on-device Gemma RAM resources...');
+      await _model?.close();
+      _model = null;
+      _status = LlmStatus.uninitialized;
+      debugPrint('[GEMMA] memory released');
+    } catch (e) {
+      debugPrint('[GEMMA] release error: $e');
     }
   }
 }

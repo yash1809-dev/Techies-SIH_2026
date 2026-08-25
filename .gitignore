@@ -12,3 +12,12 @@ Thumbs.db
 **/.dart_tool/
 **/.pub-cache/
 **/.pub/
+
+# Large ML / LLM model weights (never commit to git)
+*.bin
+*.task
+*.onnx
+*.onnx.data
+*.tmp
+**/models/
+rag/saved_model/

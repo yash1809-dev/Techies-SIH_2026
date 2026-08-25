@@ -52,13 +52,24 @@ class WeatherData {
     return 'general';
   }
 
-  /// Human-readable summary for LLM context.
-  String toContextString() {
+  /// Human-readable summary for LLM context, including data freshness.
+  String toContextString({bool showStaleness = true}) {
+    final age = DateTime.now().difference(fetchedAt);
+    final stale = age.inMinutes > 10;
+    final timeLabel = _formatTime(fetchedAt);
+    final cacheNote = (showStaleness && stale) ? ' (cached, ${age.inMinutes} min old)' : '';
     return 'Temperature: ${temperatureC.toStringAsFixed(1)}°C, '
         'Humidity: ${humidity.toStringAsFixed(0)}%, '
         'Precipitation: ${precipitation.toStringAsFixed(1)} mm, '
         'Wind: ${windSpeedKmh.toStringAsFixed(1)} km/h, '
-        'Conditions: $description';
+        'Conditions: $description, '
+        'Updated: $timeLabel$cacheNote';
+  }
+
+  static String _formatTime(DateTime dt) {
+    final h = dt.hour.toString().padLeft(2, '0');
+    final m = dt.minute.toString().padLeft(2, '0');
+    return '$h:$m';
   }
 
   factory WeatherData.fromOpenMeteo(Map<String, dynamic> json, double lat, double lon) {

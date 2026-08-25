@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter_gemma/flutter_gemma.dart';
+import 'package:flutter_gemma_litertlm/flutter_gemma_litertlm.dart';
+import 'package:flutter_gemma_mediapipe/flutter_gemma_mediapipe.dart';
 import 'app/app.dart';
 import 'firebase_options.dart';
 import 'services/notification_service.dart';
@@ -14,6 +17,21 @@ void main() async {
     );
   } catch (e) {
     debugPrint('[Firebase] Initialization notice: $e');
+  }
+
+  // Register on-device inference engines (LiteRT-LM FFI & MediaPipe).
+  // This is a one-time registration at startup — it does NOT load model weights.
+  // Lazy model loading and memory management are handled by LlmService.
+  try {
+    FlutterGemma.initialize(
+      inferenceEngines: [
+        LiteRtLmEngine(),
+        MediaPipeEngine(),
+      ],
+    );
+    debugPrint('[FlutterGemma] On-device inference engines (LiteRT-LM + MediaPipe) registered.');
+  } catch (e) {
+    debugPrint('[FlutterGemma] Engine registration note: $e');
   }
 
   // Initialize notification infrastructure

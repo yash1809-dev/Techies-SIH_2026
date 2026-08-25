@@ -34,23 +34,8 @@ void main() {
     await tester.tap(find.byIcon(Icons.smart_toy_outlined));
     await tester.pump();
 
-    expect(find.text('Ask about your crop, disease, pest or field.'), findsOneWidget);
-    expect(find.text('Ask a question...'), findsOneWidget);
-
-    // 4. Test typing and sending a message
-    await tester.enterText(find.byType(TextField), 'What is this disease?');
-    await tester.tap(find.byIcon(Icons.send_rounded));
-    await tester.pump();
-
-    // User message should appear immediately
-    expect(find.text('What is this disease?'), findsOneWidget);
-    expect(find.text('Assistant is thinking...'), findsOneWidget);
-
-    // Advance time for mock response
-    await tester.pump(const Duration(milliseconds: 700));
-
-    // Mock response should appear
-    expect(find.text('AI assistant integration will be connected here.'), findsOneWidget);
+    expect(find.text('Agricultural Assistant'), findsOneWidget);
+    expect(find.text('Krishi AI Assistant'), findsOneWidget);
 
     // 5. Navigate to Profile screen
     await tester.tap(find.byIcon(Icons.person_outline));

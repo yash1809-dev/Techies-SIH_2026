@@ -1,8 +1,10 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../services/assistant_service.dart';
 import '../../services/llm_service.dart';
+import '../../services/llm_provisioning_service.dart';
 import '../../services/ml_inference_service.dart';
 import '../../models/prediction_result.dart';
 import 'models/chat_message.dart';
@@ -28,10 +30,17 @@ class _AssistantScreenState extends State<AssistantScreen> {
   String _statusText = 'Assistant is thinking…';
 
   @override
+  void initState() {
+    super.initState();
+    LlmProvisioningService.instance.checkModelStatus();
+  }
+
+  @override
   void dispose() {
     _textController.dispose();
     _scrollController.dispose();
     _focusNode.dispose();
+    LlmService.instance.releaseMemory();
     super.dispose();
   }
 
@@ -295,29 +304,195 @@ class _AssistantScreenState extends State<AssistantScreen> {
   }
 
   // ── LLM status banner ─────────────────────────────────────────────────────
-
   Widget _buildStatusBanner() {
-    final llmStatus = LlmService.instance.status;
-    if (llmStatus == LlmStatus.unavailable) {
-      return Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        color: const Color(0xFFFFF3CD),
-        child: Row(
-          children: const [
-            Icon(Icons.warning_amber_rounded, size: 14, color: Color(0xFF856404)),
-            SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                'Gemma offline — showing RAG knowledge only. Run: ollama serve + ollama pull gemma3:1b',
-                style: TextStyle(fontSize: 11, color: Color(0xFF856404)),
+    final prov = LlmProvisioningService.instance;
+    return StreamBuilder<ModelDownloadState>(
+      stream: prov.stateStream,
+      initialData: prov.state,
+      builder: (context, snapshot) {
+        final state = snapshot.data ?? ModelDownloadState.notDownloaded;
+
+        if (state == ModelDownloadState.downloading) {
+          return StreamBuilder<double>(
+            stream: prov.progressStream,
+            initialData: prov.progress,
+            builder: (context, progSnap) {
+              final progress = progSnap.data ?? 0.0;
+              final downloadedMb = (prov.downloadedBytes / 1024 / 1024).toStringAsFixed(1);
+              final totalMb = (prov.totalBytes / 1024 / 1024).toStringAsFixed(1);
+              return Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                color: const Color(0xFFEAF1DB),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF27421D)),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Preparing on-device AI: ${(progress * 100).toStringAsFixed(0)}% ($downloadedMb MB / $totalMb MB)',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF27421D)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    LinearProgressIndicator(
+                      value: progress > 0 ? progress : null,
+                      backgroundColor: const Color(0xFFD2DEC0),
+                      color: const Color(0xFF27421D),
+                    ),
+                  ],
+                ),
+              );
+            },
+          );
+        }
+
+        if (state == ModelDownloadState.error) {
+          return Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            color: const Color(0xFFFDE8E8),
+            child: Row(
+              children: [
+                const Icon(Icons.error_outline, size: 18, color: Color(0xFFC81E1E)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    prov.errorMessage ?? 'Download failed. Tap to enter HuggingFace token and retry.',
+                    style: const TextStyle(fontSize: 11, color: Color(0xFF9B1C1C), height: 1.3),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                TextButton(
+                  onPressed: () {
+                    debugPrint('[GEMMA-DOWNLOAD] button pressed: Retry Download');
+                    _showDownloadDialog();
+                  },
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: const Text('Retry', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF9B1C1C))),
+                ),
+              ],
+            ),
+          );
+        }
+
+        if (state == ModelDownloadState.notDownloaded) {
+          return Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            color: const Color(0xFFF3F5EA),
+            child: Row(
+              children: [
+                const Icon(Icons.download_for_offline_outlined, size: 18, color: Color(0xFF27421D)),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'On-device Gemma AI: Local RAG active (Tap to enable on-device LLM generation)',
+                    style: TextStyle(fontSize: 11, color: Color(0xFF5A7250)),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () {
+                    debugPrint('[GEMMA-DOWNLOAD] button pressed: Download Gemma 3 1B');
+                    _showDownloadDialog();
+                  },
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: const Text('Download', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF27421D))),
+                ),
+              ],
+            ),
+          );
+        }
+
+        return const SizedBox.shrink();
+      },
+    );
+  }
+
+  void _showDownloadDialog() async {
+    debugPrint('[GEMMA-DOWNLOAD] dialog opened');
+    final savedToken = await LlmProvisioningService.instance.getSavedHfToken();
+    final tokenController = TextEditingController(text: savedToken ?? '');
+
+    if (!mounted) return;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.smart_toy_outlined, color: Color(0xFF27421D)),
+            SizedBox(width: 8),
+            Text('On-Device Gemma AI', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF27421D))),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Gemma 3 1B INT4 (~555 MB) runs 100% offline on your device.\n\n'
+              '⚠️ Gated Model: You must accept terms at huggingface.co/litert-community/Gemma3-1B-IT and enter your free HuggingFace User Token (Read role) below.',
+              style: TextStyle(fontSize: 12, height: 1.4, color: Color(0xFF43483E)),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: tokenController,
+              decoration: const InputDecoration(
+                labelText: 'HuggingFace Token',
+                hintText: 'hf_...',
+                border: OutlineInputBorder(),
+                isDense: true,
+                helperText: 'Created at huggingface.co/settings/tokens',
               ),
+              style: const TextStyle(fontSize: 13),
             ),
           ],
         ),
-      );
-    }
-    return const SizedBox.shrink();
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel', style: TextStyle(color: Color(0xFF5A7250))),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              final token = tokenController.text.trim();
+              debugPrint('[GEMMA-DOWNLOAD] button pressed: Start Download (token provided: ${token.isNotEmpty ? 'YES' : 'NO'})');
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Starting on-device Gemma 3 1B download...'),
+                  duration: Duration(seconds: 3),
+                ),
+              );
+              LlmProvisioningService.instance.startDownload(
+                hfToken: token.isNotEmpty ? token : null,
+              );
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF27421D),
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Start Download'),
+          ),
+        ],
+      ),
+    );
   }
 
   // ── Empty state ────────────────────────────────────────────────────────────
@@ -455,14 +630,55 @@ class _AssistantScreenState extends State<AssistantScreen> {
                             bottomRight: Radius.circular(isUser ? 4 : 20),
                           ),
                         ),
-                        child: Text(
-                          message.text,
-                          style: TextStyle(
-                            fontSize: 14,
-                            height: 1.4,
-                            color: isUser ? Colors.white : const Color(0xFF27421D),
-                          ),
-                        ),
+                        child: isUser
+                            ? Text(
+                                message.text,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  height: 1.4,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : MarkdownBody(
+                                data: message.text,
+                                styleSheet: MarkdownStyleSheet(
+                                  p: const TextStyle(
+                                    fontSize: 14,
+                                    height: 1.4,
+                                    color: Color(0xFF27421D),
+                                  ),
+                                  h1: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF27421D),
+                                  ),
+                                  h2: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF27421D),
+                                  ),
+                                  h3: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFF27421D),
+                                  ),
+                                  strong: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF27421D),
+                                  ),
+                                  em: const TextStyle(
+                                    fontStyle: FontStyle.italic,
+                                    color: Color(0xFF27421D),
+                                  ),
+                                  listBullet: const TextStyle(
+                                    fontSize: 14,
+                                    color: Color(0xFF27421D),
+                                  ),
+                                  blockSpacing: 6,
+                                  listIndent: 16,
+                                ),
+                                softLineBreak: true,
+                              ),
                       ),
                   ],
                 ),
