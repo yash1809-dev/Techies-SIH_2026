@@ -7,6 +7,7 @@ import '../../../models/prediction_result.dart';
 import '../../../services/auth_service.dart';
 import '../../../services/camera_service.dart';
 import '../../../services/detection_repository.dart';
+import '../../../services/location_service.dart';
 import '../../../services/ml_inference_service.dart';
 import 'widgets/prediction_card.dart';
 
@@ -235,7 +236,10 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
       // Run high-resolution deep classification
       final prediction = await _mlService.classifyImageFile(file);
 
-      // Save to authenticated user's private detection history
+      // Acquire real device GPS coordinates at the time of scan
+      final gpsCoord = await LocationService.instance.getCurrentPosition();
+
+      // Save to authenticated user's private detection history with GPS geotag
       final currentUid = AuthService.instance.currentUid;
       if (currentUid != null) {
         try {
@@ -250,6 +254,9 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
             blurScore: prediction.blurScore,
             status: prediction.state.name,
             imageUrl: imageFile.path,
+            latitude: gpsCoord?.latitude,
+            longitude: gpsCoord?.longitude,
+            accuracyMeters: gpsCoord?.accuracyMeters,
             createdAt: DateTime.now(),
           );
           await DetectionRepository.instance.saveDetection(record);

@@ -14,6 +14,10 @@ class DetectionRecord {
   final String status; // 'validTarget', 'uncertain', 'negative', 'imageUnclear'
   final String? imageUrl;
   final String? notes;
+  final double? latitude;
+  final double? longitude;
+  final double? accuracyMeters;
+  final String? farmId;
   final DateTime createdAt;
 
   const DetectionRecord({
@@ -28,8 +32,15 @@ class DetectionRecord {
     required this.status,
     this.imageUrl,
     this.notes,
+    this.latitude,
+    this.longitude,
+    this.accuracyMeters,
+    this.farmId,
     required this.createdAt,
   });
+
+  /// True if valid GPS coordinates are attached.
+  bool get hasLocation => latitude != null && longitude != null;
 
   /// Formatted confidence percentage string (e.g. "94.5%").
   String get confidencePercentage => '${(confidence * 100).toStringAsFixed(1)}%';
@@ -74,6 +85,10 @@ class DetectionRecord {
       'status': status,
       if (imageUrl != null) 'imageUrl': imageUrl,
       if (notes != null) 'notes': notes,
+      if (latitude != null) 'latitude': latitude,
+      if (longitude != null) 'longitude': longitude,
+      if (accuracyMeters != null) 'accuracyMeters': accuracyMeters,
+      if (farmId != null) 'farmId': farmId,
       'createdAt': Timestamp.fromDate(createdAt),
     };
   }
@@ -97,6 +112,10 @@ class DetectionRecord {
       status: map['status'] as String? ?? 'validTarget',
       imageUrl: map['imageUrl'] as String?,
       notes: map['notes'] as String?,
+      latitude: (map['latitude'] as num?)?.toDouble(),
+      longitude: (map['longitude'] as num?)?.toDouble(),
+      accuracyMeters: (map['accuracyMeters'] as num?)?.toDouble(),
+      farmId: map['farmId'] as String?,
       createdAt: parseTimestamp(map['createdAt']),
     );
   }

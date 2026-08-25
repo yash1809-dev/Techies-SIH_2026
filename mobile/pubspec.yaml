@@ -18,6 +18,8 @@ dependencies:
   firebase_auth: ^6.6.0
   cloud_firestore: ^6.9.0
   intl: ^0.20.3
+  mapbox_maps_flutter: ^2.29.0
+  http: ^1.6.0
 
 dev_dependencies:
   flutter_test:

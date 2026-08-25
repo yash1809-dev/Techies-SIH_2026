@@ -27,8 +27,8 @@ void main() {
     await tester.tap(find.byIcon(Icons.map_outlined));
     await tester.pump();
 
-    expect(find.text('Map Controls'), findsOneWidget);
-    expect(find.text('Field Layers'), findsOneWidget);
+    expect(find.text('Farm Map'), findsOneWidget);
+    expect(find.text('Mark My Farm'), findsOneWidget);
 
     // 3. Navigate to Assistant screen
     await tester.tap(find.byIcon(Icons.smart_toy_outlined));

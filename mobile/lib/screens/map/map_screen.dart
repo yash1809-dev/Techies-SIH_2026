@@ -1,15 +1,23 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:geolocator/geolocator.dart';
+import 'package:mapbox_maps_flutter/mapbox_maps_flutter.dart' as mapbox;
+import '../../config/map_config.dart';
+import '../../models/detection_record.dart';
+import '../../models/farm_model.dart';
+import '../../models/navigation_models.dart';
+import '../../services/auth_service.dart';
+import '../../services/detection_repository.dart';
+import '../../services/farm_repository.dart';
+import '../../services/geometry_service.dart';
+import '../../services/location_service.dart';
+import '../../services/routing_service.dart';
+import 'widgets/farm_marker_sheet.dart';
+import 'widgets/navigation_hud.dart';
 
-enum LocationState {
-  initial,
-  checking,
-  serviceDisabled,
-  permissionDenied,
-  permissionPermanentlyDenied,
-  ready,
-  error,
+enum MapInteractionMode {
+  normal,
+  markingFarm,
+  navigating,
 }
 
 class MapScreen extends StatefulWidget {
@@ -20,111 +28,502 @@ class MapScreen extends StatefulWidget {
 }
 
 class _MapScreenState extends State<MapScreen> {
-  LocationState _locationState = LocationState.initial;
-  Position? _currentPosition;
-  String? _errorMessage;
-  StreamSubscription<Position>? _positionStreamSubscription;
+  mapbox.MapboxMap? _mapboxMap;
+  mapbox.PolygonAnnotationManager? _polygonManager;
+  mapbox.PolylineAnnotationManager? _polylineManager;
+  mapbox.PointAnnotationManager? _pointManager;
+
+  MapInteractionMode _interactionMode = MapInteractionMode.normal;
+  LocationQualityLevel _locationQuality = LocationQualityLevel.unavailable;
+  GeoCoordinate? _currentLocation;
+
+  // Farm state
+  List<FarmModel> _userFarms = [];
+  FarmModel? _activeFarm;
+  StreamSubscription<List<FarmModel>>? _farmsSubscription;
+
+  // Realtime Detections
+  List<DetectionRecord> _detections = [];
+  StreamSubscription<List<DetectionRecord>>? _detectionsSubscription;
+
+  // Farm Creation Mode State
+  final List<GeoCoordinate> _markingPoints = [];
+  String? _markingValidationError;
+
+  // Active Navigation State
+  NavigationProgress? _navProgress;
+  StreamSubscription<NavigationProgress>? _navSubscription;
+  StreamSubscription<GeoCoordinate>? _locationStreamSubscription;
+
+  bool _isSatellite = true;
 
   @override
   void initState() {
     super.initState();
-    _checkLocationAndListen();
+    mapbox.MapboxOptions.setAccessToken(MapConfig.mapboxAccessToken);
+    _initializeLocationAndStreams();
   }
 
   @override
   void dispose() {
-    _positionStreamSubscription?.cancel();
+    _locationStreamSubscription?.cancel();
+    _farmsSubscription?.cancel();
+    _detectionsSubscription?.cancel();
+    _navSubscription?.cancel();
+    RoutingService.instance.stopNavigation();
     super.dispose();
   }
 
-  Future<void> _checkLocationAndListen() async {
-    setState(() {
-      _locationState = LocationState.checking;
-      _errorMessage = null;
+  void _initializeLocationAndStreams() async {
+    // 1. Check & acquire initial device GPS position
+    final pos = await LocationService.instance.getCurrentPosition();
+    if (mounted && pos != null) {
+      setState(() {
+        _currentLocation = pos;
+        _locationQuality = LocationService.evaluateQuality(pos.accuracyMeters);
+      });
+      _moveCameraTo(pos.latitude, pos.longitude, zoom: MapConfig.defaultZoom);
+    }
+
+    // 2. Listen to continuous GPS updates
+    LocationService.instance.startTracking(distanceFilterMeters: 2);
+    _locationStreamSubscription = LocationService.instance.positionStream.listen((newPos) {
+      if (!mounted) return;
+      setState(() {
+        _currentLocation = newPos;
+        _locationQuality = LocationService.evaluateQuality(newPos.accuracyMeters);
+      });
+      _renderMapLayers();
     });
 
-    try {
-      // 1. Check if location services are enabled on device
-      final bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) {
+    // 3. Listen to authenticated user's farms
+    final uid = AuthService.instance.currentUid;
+    if (uid != null) {
+      _farmsSubscription = FarmRepository.instance.streamUserFarms(uid).listen((farms) {
+        if (!mounted) return;
         setState(() {
-          _locationState = LocationState.serviceDisabled;
-          _errorMessage = 'Location services are disabled on your device.';
+          _userFarms = farms;
+          if (farms.isNotEmpty && (_activeFarm == null || !farms.any((f) => f.id == _activeFarm!.id))) {
+            _activeFarm = farms.first;
+          }
         });
-        return;
-      }
+        _renderMapLayers();
+        if (_activeFarm != null && _interactionMode == MapInteractionMode.normal) {
+          _fitCameraToFarm(_activeFarm!);
+        }
+      });
 
-      // 2. Check and request location permissions
-      LocationPermission permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-        if (permission == LocationPermission.denied) {
-          setState(() {
-            _locationState = LocationState.permissionDenied;
-            _errorMessage =
-                'Location permission is required to locate your field.';
-          });
-          return;
+      // 4. Listen to authenticated user's disease scans
+      _detectionsSubscription = DetectionRepository.instance.streamUserDetections(uid).listen((scans) {
+        if (!mounted) return;
+        setState(() {
+          _detections = scans.where((s) => s.hasLocation).toList();
+        });
+        _renderMapLayers();
+      });
+    }
+
+    // 5. Listen to routing progress
+    _navSubscription = RoutingService.instance.progressStream.listen((progress) {
+      if (!mounted) return;
+      setState(() {
+        _navProgress = progress;
+        if (progress.status == NavigationStatus.idle || progress.status == NavigationStatus.failed) {
+          _interactionMode = MapInteractionMode.normal;
+        } else if (progress.status == NavigationStatus.navigating || progress.status == NavigationStatus.arrived) {
+          _interactionMode = MapInteractionMode.navigating;
+        }
+      });
+      _renderMapLayers();
+    });
+  }
+
+  void _onMapCreated(mapbox.MapboxMap controller) async {
+    _mapboxMap = controller;
+
+    _polygonManager = await controller.annotations.createPolygonAnnotationManager();
+    _polylineManager = await controller.annotations.createPolylineAnnotationManager();
+    _pointManager = await controller.annotations.createPointAnnotationManager();
+
+    _renderMapLayers();
+
+    if (_currentLocation != null) {
+      _moveCameraTo(_currentLocation!.latitude, _currentLocation!.longitude);
+    }
+  }
+
+  void _handleMapTap(double lat, double lng) {
+    if (_interactionMode == MapInteractionMode.markingFarm) {
+      final newPoint = GeoCoordinate(latitude: lat, longitude: lng);
+      setState(() {
+        _markingPoints.add(newPoint);
+        final validation = GeometryService.validateFarmPolygon(_markingPoints);
+        _markingValidationError = _markingPoints.length >= 3 ? validation.errorMessage : null;
+      });
+      _renderMapLayers();
+      return;
+    }
+
+    // Check if clicked near an existing disease marker
+    if (_interactionMode == MapInteractionMode.normal) {
+      final tapCoord = GeoCoordinate(latitude: lat, longitude: lng);
+      DetectionRecord? closestScan;
+      double minDistance = double.infinity;
+
+      for (final scan in _detections) {
+        if (scan.latitude != null && scan.longitude != null) {
+          final scanCoord = GeoCoordinate(latitude: scan.latitude!, longitude: scan.longitude!);
+          final dist = GeometryService.calculateHaversineDistance(tapCoord, scanCoord);
+          if (dist < 35.0 && dist < minDistance) { // Tap tolerance radius 35m
+            minDistance = dist;
+            closestScan = scan;
+          }
         }
       }
 
-      if (permission == LocationPermission.deniedForever) {
-        setState(() {
-          _locationState = LocationState.permissionPermanentlyDenied;
-          _errorMessage =
-              'Location permission is permanently disabled. Please enable it from your device settings.';
-        });
-        return;
-      }
-
-      // 3. Permission granted: Get current position
-      final Position initialPosition = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 10),
-        ),
-      );
-
-      if (mounted) {
-        setState(() {
-          _currentPosition = initialPosition;
-          _locationState = LocationState.ready;
-        });
-      }
-
-      // 4. Start listening to position stream for live movement updates
-      await _positionStreamSubscription?.cancel();
-      _positionStreamSubscription =
-          Geolocator.getPositionStream(
-            locationSettings: const LocationSettings(
-              accuracy: LocationAccuracy.high,
-              distanceFilter: 2, // notify every 2 meters
-            ),
-          ).listen(
-            (Position updatedPosition) {
-              if (mounted) {
-                setState(() {
-                  _currentPosition = updatedPosition;
-                  _locationState = LocationState.ready;
-                });
-              }
-            },
-            onError: (error) {
-              if (mounted) {
-                setState(() {
-                  _errorMessage = 'Position stream error: $error';
-                });
-              }
-            },
-          );
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _locationState = LocationState.error;
-          _errorMessage = 'Failed to acquire location: $e';
-        });
+      if (closestScan != null) {
+        _showScanDetailsModal(closestScan);
       }
     }
+  }
+
+  /// Re-renders all dynamic visual overlays (Farm polygon, boundary lines, markers, navigation route).
+  void _renderMapLayers() async {
+    if (_mapboxMap == null) return;
+
+    try {
+      await _polygonManager?.deleteAll();
+      await _polylineManager?.deleteAll();
+      await _pointManager?.deleteAll();
+
+      // 1. Render Active Farm Boundary Polygon
+      if (_activeFarm != null && _activeFarm!.boundary.length >= 3 && _interactionMode != MapInteractionMode.markingFarm) {
+        final polygonCoords = _activeFarm!.boundary
+            .map((p) => mapbox.Position(p.longitude, p.latitude))
+            .toList();
+        // Close polygon loop
+        polygonCoords.add(mapbox.Position(_activeFarm!.boundary.first.longitude, _activeFarm!.boundary.first.latitude));
+
+        await _polygonManager?.create(
+          mapbox.PolygonAnnotationOptions(
+            geometry: mapbox.Polygon(coordinates: [polygonCoords]),
+            fillColor: Colors.green.withValues(alpha: 0.25).toARGB32(),
+            fillOutlineColor: const Color(0xFF2E7D32).toARGB32(),
+          ),
+        );
+
+        // Boundary outline polyline for crisp border
+        final lineCoords = _activeFarm!.boundary
+            .map((p) => mapbox.Position(p.longitude, p.latitude))
+            .toList();
+        lineCoords.add(mapbox.Position(_activeFarm!.boundary.first.longitude, _activeFarm!.boundary.first.latitude));
+        await _polylineManager?.create(
+          mapbox.PolylineAnnotationOptions(
+            geometry: mapbox.LineString(coordinates: lineCoords),
+            lineColor: const Color(0xFF4CAF50).toARGB32(),
+            lineWidth: 3.5,
+          ),
+        );
+      }
+
+      // 2. Render In-Progress "Mark My Farm" Boundary
+      if (_interactionMode == MapInteractionMode.markingFarm && _markingPoints.isNotEmpty) {
+        final markLineCoords = _markingPoints
+            .map((p) => mapbox.Position(p.longitude, p.latitude))
+            .toList();
+
+        if (_markingPoints.length >= 2) {
+          await _polylineManager?.create(
+            mapbox.PolylineAnnotationOptions(
+              geometry: mapbox.LineString(coordinates: markLineCoords),
+              lineColor: const Color(0xFFFF9800).toARGB32(),
+              lineWidth: 3.0,
+            ),
+          );
+        }
+
+        if (_markingPoints.length >= 3) {
+          final markPolygonCoords = List<mapbox.Position>.from(markLineCoords);
+          markPolygonCoords.add(mapbox.Position(_markingPoints.first.longitude, _markingPoints.first.latitude));
+
+          await _polygonManager?.create(
+            mapbox.PolygonAnnotationOptions(
+              geometry: mapbox.Polygon(coordinates: [markPolygonCoords]),
+              fillColor: Colors.orange.withValues(alpha: 0.2).toARGB32(),
+              fillOutlineColor: Colors.orange.toARGB32(),
+            ),
+          );
+        }
+      }
+
+      // 3. Render Active Navigation Route Line
+      if (_interactionMode == MapInteractionMode.navigating && _navProgress != null && _navProgress!.routeCoordinates.isNotEmpty) {
+        final routeCoords = _navProgress!.routeCoordinates
+            .map((c) => mapbox.Position(c.longitude, c.latitude))
+            .toList();
+
+        await _polylineManager?.create(
+          mapbox.PolylineAnnotationOptions(
+            geometry: mapbox.LineString(coordinates: routeCoords),
+            lineColor: const Color(0xFF2196F3).toARGB32(),
+            lineWidth: 5.0,
+          ),
+        );
+      }
+
+      // 4. Render Disease Scan Markers
+      if (_interactionMode == MapInteractionMode.normal) {
+        for (final scan in _detections) {
+          if (scan.latitude != null && scan.longitude != null) {
+            await _pointManager?.create(
+              mapbox.PointAnnotationOptions(
+                geometry: mapbox.Point(
+                  coordinates: mapbox.Position(scan.longitude!, scan.latitude!),
+                ),
+                iconColor: scan.statusColor.toARGB32(),
+                iconSize: 1.3,
+                textField: scan.crop,
+                textColor: Colors.white.toARGB32(),
+                textSize: 11.0,
+                textOffset: [0.0, 1.2],
+              ),
+            );
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[MapScreen] Render annotations error: $e');
+    }
+  }
+
+  void _moveCameraTo(double lat, double lng, {double zoom = 17.0}) {
+    _mapboxMap?.setCamera(
+      mapbox.CameraOptions(
+        center: mapbox.Point(coordinates: mapbox.Position(lng, lat)),
+        zoom: zoom,
+      ),
+    );
+  }
+
+  void _fitCameraToFarm(FarmModel farm) {
+    if (farm.boundary.isEmpty || _mapboxMap == null) return;
+    final bbox = GeometryService.calculateBoundingBox(farm.boundary);
+
+    final centerLat = (bbox.minLat + bbox.maxLat) / 2.0;
+    final centerLng = (bbox.minLng + bbox.maxLng) / 2.0;
+
+    _mapboxMap?.setCamera(
+      mapbox.CameraOptions(
+        center: mapbox.Point(coordinates: mapbox.Position(centerLng, centerLat)),
+        zoom: 16.5,
+      ),
+    );
+  }
+
+  void _startMarkingFarm() {
+    setState(() {
+      _interactionMode = MapInteractionMode.markingFarm;
+      _markingPoints.clear();
+      _markingValidationError = null;
+    });
+    _renderMapLayers();
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Tap on the map around your field to drop boundary corner points.'),
+        backgroundColor: Color(0xFF27421D),
+        duration: Duration(seconds: 4),
+      ),
+    );
+  }
+
+  void _undoLastMarkingPoint() {
+    if (_markingPoints.isEmpty) return;
+    setState(() {
+      _markingPoints.removeLast();
+      final validation = GeometryService.validateFarmPolygon(_markingPoints);
+      _markingValidationError = _markingPoints.length >= 3 ? validation.errorMessage : null;
+    });
+    _renderMapLayers();
+  }
+
+  void _cancelMarkingFarm() {
+    setState(() {
+      _interactionMode = MapInteractionMode.normal;
+      _markingPoints.clear();
+      _markingValidationError = null;
+    });
+    _renderMapLayers();
+  }
+
+  Future<void> _saveFarmBoundary() async {
+    final validation = GeometryService.validateFarmPolygon(_markingPoints);
+    if (!validation.isValid) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(validation.errorMessage ?? 'Invalid farm boundary.'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+      return;
+    }
+
+    final uid = AuthService.instance.currentUid;
+    if (uid == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please log in to save your farm.')),
+      );
+      return;
+    }
+
+    // Prompt for farm name
+    final nameController = TextEditingController(text: 'Farm ${_userFarms.length + 1}');
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Save Farm Boundary'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Area: ${(GeometryService.calculateGeodesicPolygonArea(_markingPoints) / 10000.0).toStringAsFixed(2)} ha '
+              '(${_markingPoints.length} corner points)',
+              style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF27421D)),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: nameController,
+              decoration: const InputDecoration(
+                labelText: 'Farm / Plot Name',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF27421D)),
+            child: const Text('Save Farm'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    final area = GeometryService.calculateGeodesicPolygonArea(_markingPoints);
+    final centroid = GeometryService.calculateCentroid(_markingPoints);
+    final now = DateTime.now();
+
+    final newFarm = FarmModel(
+      id: '',
+      userId: uid,
+      name: nameController.text.trim().isEmpty ? 'My Farm' : nameController.text.trim(),
+      boundary: List.from(_markingPoints),
+      center: centroid,
+      areaSquareMeters: area,
+      createdAt: now,
+      updatedAt: now,
+    );
+
+    try {
+      final savedId = await FarmRepository.instance.saveFarm(newFarm);
+      setState(() {
+        _activeFarm = FarmModel(
+          id: savedId,
+          userId: uid,
+          name: newFarm.name,
+          boundary: newFarm.boundary,
+          center: newFarm.center,
+          areaSquareMeters: newFarm.areaSquareMeters,
+          createdAt: now,
+          updatedAt: now,
+        );
+        _interactionMode = MapInteractionMode.normal;
+        _markingPoints.clear();
+      });
+
+      _renderMapLayers();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Farm "${newFarm.name}" saved successfully!'),
+            backgroundColor: const Color(0xFF2E7D32),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to save farm: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  void _showScanDetailsModal(DetectionRecord scan) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => FarmMarkerSheet(
+        scan: scan,
+        currentLocation: _currentLocation,
+        onNavigate: () {
+          Navigator.pop(ctx);
+          _startNavigatingToScan(scan);
+        },
+      ),
+    );
+  }
+
+  void _startNavigatingToScan(DetectionRecord scan) async {
+    if (_currentLocation == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Acquiring your current GPS position...')),
+      );
+      final pos = await LocationService.instance.getCurrentPosition();
+      if (pos == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Cannot navigate: GPS position unavailable.'), backgroundColor: Colors.red),
+          );
+        }
+        return;
+      }
+      _currentLocation = pos;
+    }
+
+    final progress = await RoutingService.instance.startNavigation(
+      currentPosition: _currentLocation!,
+      destinationScan: scan,
+    );
+
+    setState(() {
+      _navProgress = progress;
+      _interactionMode = MapInteractionMode.navigating;
+    });
+
+    _renderMapLayers();
+
+    // Focus camera on route origin and destination
+    if (scan.latitude != null && scan.longitude != null) {
+      final midLat = (_currentLocation!.latitude + scan.latitude!) / 2.0;
+      final midLng = (_currentLocation!.longitude + scan.longitude!) / 2.0;
+      _moveCameraTo(midLat, midLng, zoom: 18.0);
+    }
+  }
+
+  void _stopNavigation() {
+    RoutingService.instance.stopNavigation();
+    setState(() {
+      _interactionMode = MapInteractionMode.normal;
+      _navProgress = null;
+    });
+    _renderMapLayers();
   }
 
   @override
@@ -135,796 +534,322 @@ class _MapScreenState extends State<MapScreen> {
         backgroundColor: const Color(0xFF27421D),
         elevation: 0,
         scrolledUnderElevation: 0,
-        title: const Text(
-          'Map',
-          style: TextStyle(
+        title: Text(
+          _interactionMode == MapInteractionMode.markingFarm
+              ? 'Mark Farm Boundary'
+              : (_interactionMode == MapInteractionMode.navigating ? 'Navigating Field' : 'Farm Map'),
+          style: const TextStyle(
             color: Colors.white,
             fontWeight: FontWeight.bold,
-            fontSize: 22,
+            fontSize: 20,
           ),
         ),
         centerTitle: true,
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 16.0),
-            child: IconButton(
-              icon: const Icon(Icons.my_location, color: Colors.white),
-              tooltip: 'Refresh Location',
-              onPressed: _checkLocationAndListen,
+          // Toggle Style (Satellite / Outdoors)
+          IconButton(
+            icon: Icon(
+              _isSatellite ? Icons.satellite_alt : Icons.map_outlined,
+              color: Colors.white,
             ),
+            tooltip: _isSatellite ? 'Outdoors Map' : 'Satellite View',
+            onPressed: () {
+              setState(() {
+                _isSatellite = !_isSatellite;
+              });
+              _mapboxMap?.loadStyleURI(
+                _isSatellite ? MapConfig.satelliteStyleUri : MapConfig.outdoorsStyleUri,
+              );
+            },
+          ),
+          // Recentre GPS
+          IconButton(
+            icon: const Icon(Icons.my_location, color: Colors.white),
+            tooltip: 'My Location',
+            onPressed: () async {
+              final pos = await LocationService.instance.getCurrentPosition();
+              if (pos != null) {
+                _moveCameraTo(pos.latitude, pos.longitude, zoom: MapConfig.defaultZoom);
+              }
+            },
           ),
         ],
       ),
       body: Stack(
         children: [
-          // 1. Full-Screen Interactive Map Canvas (Dominant background layer)
-          Positioned.fill(child: _buildMapPresentationArea()),
-
-          // 2. Collapsible & Draggable Bottom Sheet (Google Maps Style)
-          DraggableScrollableSheet(
-            initialChildSize: 0.28,
-            minChildSize: 0.16,
-            maxChildSize: 0.65,
-            snap: true,
-            snapSizes: const [0.16, 0.28, 0.65],
-            builder: (BuildContext context, ScrollController scrollController) {
-              return Container(
-                decoration: const BoxDecoration(
-                  color: Color(
-                    0xFFF3F5EA,
-                  ), // Pale natural cream background matching design
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black26,
-                      blurRadius: 12,
-                      spreadRadius: 2,
-                      offset: Offset(0, -4),
-                    ),
-                  ],
-                ),
-                child: Stack(
-                  children: [
-                    // Bottom-right leaf branch watermark matching design screenshot
-                    Positioned(
-                      bottom: 0,
-                      right: 0,
-                      width: 140,
-                      height: 140,
-                      child: IgnorePointer(
-                        child: CustomPaint(
-                          painter: _BottomRightLeafSheetPainter(),
-                        ),
-                      ),
-                    ),
-
-                    // Scrollable content inside bottom sheet
-                    SingleChildScrollView(
-                      controller: scrollController,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16.0,
-                        vertical: 8.0,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          // Center Drag Handle Pill Bar
-                          Center(
-                            child: Container(
-                              width: 44,
-                              height: 4.5,
-                              margin: const EdgeInsets.only(top: 4, bottom: 12),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFC4D1B5),
-                                borderRadius: BorderRadius.circular(3),
-                              ),
-                            ),
-                          ),
-
-                          // Location Services Disabled / Status Card
-                          _buildLocationStatusCard(),
-                          const SizedBox(height: 14),
-
-                          // Map Controls Section
-                          _buildMapControls(),
-                          const SizedBox(height: 24),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+          // 1. Real Mapbox Interactive Map
+          mapbox.MapWidget(
+            key: const ValueKey('farm_mapbox_widget'),
+            styleUri: _isSatellite ? MapConfig.satelliteStyleUri : MapConfig.outdoorsStyleUri,
+            onMapCreated: _onMapCreated,
+            // ignore: deprecated_member_use
+            onTapListener: (context) {
+              _handleMapTap(
+                context.point.coordinates.lat.toDouble(),
+                context.point.coordinates.lng.toDouble(),
               );
             },
           ),
+
+          // 2. Navigation HUD (When Navigating)
+          if (_interactionMode == MapInteractionMode.navigating && _navProgress != null)
+            Positioned(
+              top: 12,
+              left: 16,
+              right: 16,
+              child: NavigationHud(
+                progress: _navProgress!,
+                onStop: _stopNavigation,
+              ),
+            ),
+
+          // 3. Farm Marking Toolbar (When Marking Boundary)
+          if (_interactionMode == MapInteractionMode.markingFarm)
+            Positioned(
+              top: 12,
+              left: 16,
+              right: 16,
+              child: _buildFarmMarkingHeader(),
+            ),
+
+          // 4. Floating GPS Accuracy & Farm Info Badge
+          if (_interactionMode == MapInteractionMode.normal)
+            Positioned(
+              top: 12,
+              left: 16,
+              child: _buildGpsAndFarmBadge(),
+            ),
+
+          // 5. Normal Bottom Actions (Mark Farm / Fit Farm / Scans Summary)
+          if (_interactionMode == MapInteractionMode.normal)
+            Positioned(
+              bottom: 24,
+              left: 16,
+              right: 16,
+              child: _buildNormalBottomBar(),
+            ),
+
+          // 6. Farm Marking Bottom Action Buttons
+          if (_interactionMode == MapInteractionMode.markingFarm)
+            Positioned(
+              bottom: 24,
+              left: 16,
+              right: 16,
+              child: _buildFarmMarkingBottomBar(),
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildLocationStatusCard() {
-    final theme = Theme.of(context);
+  Widget _buildGpsAndFarmBadge() {
+    Color badgeColor = Colors.grey;
+    String statusText = 'Acquiring GPS';
 
-    if (_locationState == LocationState.checking) {
-      return Card(
-        color: const Color(0xFFFAFCF5),
-        child: const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+    switch (_locationQuality) {
+      case LocationQualityLevel.high:
+        badgeColor = const Color(0xFF4CAF50);
+        statusText = 'GPS ±${_currentLocation?.accuracyMeters?.toStringAsFixed(1) ?? "0"}m';
+        break;
+      case LocationQualityLevel.acceptable:
+        badgeColor = const Color(0xFFFF9800);
+        statusText = 'GPS ±${_currentLocation?.accuracyMeters?.toStringAsFixed(1) ?? "0"}m';
+        break;
+      case LocationQualityLevel.poor:
+        badgeColor = const Color(0xFFF44336);
+        statusText = 'Weak GPS (±${_currentLocation?.accuracyMeters?.toStringAsFixed(0) ?? "0"}m)';
+        break;
+      case LocationQualityLevel.unavailable:
+        badgeColor = Colors.grey;
+        statusText = 'No GPS Signal';
+        break;
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // GPS Accuracy Badge
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.75),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: badgeColor, width: 1.2),
+          ),
           child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Color(0xFF27421D),
-                ),
-              ),
-              SizedBox(width: 14),
-              Expanded(
-                child: Text(
-                  'Acquiring real-time GPS location...',
-                  style: TextStyle(color: Color(0xFF27421D), fontSize: 13),
-                ),
+              CircleAvatar(radius: 4, backgroundColor: badgeColor),
+              const SizedBox(width: 6),
+              Text(
+                statusText,
+                style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
               ),
             ],
           ),
         ),
-      );
-    }
+        const SizedBox(height: 6),
 
-    if (_locationState == LocationState.serviceDisabled) {
-      return Container(
-        padding: const EdgeInsets.all(14.0),
-        decoration: BoxDecoration(
-          color: const Color(
-            0xFFF9EAE8,
-          ), // Compact reddish light card from design
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0xFFF3C7C3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Row(
+        // Active Farm Badge
+        if (_activeFarm != null)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: const Color(0xFF27421D).withValues(alpha: 0.85),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.location_off, color: Color(0xFF902A2A), size: 20),
-                SizedBox(width: 8),
+                const Icon(Icons.agriculture, color: Color(0xFF81C784), size: 14),
+                const SizedBox(width: 6),
                 Text(
-                  'Location Services Disabled',
-                  style: TextStyle(
-                    color: Color(0xFF902A2A),
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
+                  '${_activeFarm!.name} (${_activeFarm!.formattedArea})',
+                  style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            Text(
-              _errorMessage ?? 'Location services are disabled on your device.',
-              style: const TextStyle(color: Color(0xFF5C2C2C), fontSize: 13),
-            ),
-            const SizedBox(height: 10),
-            FilledButton.icon(
-              onPressed: () async {
-                await Geolocator.openLocationSettings();
-              },
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF27421D),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                minimumSize: const Size(0, 36),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
-                ),
-              ),
-              icon: const Icon(Icons.settings, size: 16),
-              label: const Text(
-                'Open Location Settings',
-                style: TextStyle(fontSize: 13),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (_locationState == LocationState.permissionDenied) {
-      return Container(
-        padding: const EdgeInsets.all(14.0),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF9EAE8),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0xFFF3C7C3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Row(
-              children: [
-                Icon(
-                  Icons.location_disabled,
-                  color: Color(0xFF902A2A),
-                  size: 20,
-                ),
-                SizedBox(width: 8),
-                Text(
-                  'Location Permission Required',
-                  style: TextStyle(
-                    color: Color(0xFF902A2A),
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'Location permission is required to locate your field.',
-              style: TextStyle(color: Color(0xFF5C2C2C), fontSize: 13),
-            ),
-            const SizedBox(height: 10),
-            FilledButton.icon(
-              onPressed: _checkLocationAndListen,
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF27421D),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                minimumSize: const Size(0, 36),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
-                ),
-              ),
-              icon: const Icon(Icons.refresh, size: 16),
-              label: const Text(
-                'Grant Permission',
-                style: TextStyle(fontSize: 13),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (_locationState == LocationState.permissionPermanentlyDenied) {
-      return Container(
-        padding: const EdgeInsets.all(14.0),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF9EAE8),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0xFFF3C7C3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Row(
-              children: [
-                Icon(
-                  Icons.settings_outlined,
-                  color: Color(0xFF902A2A),
-                  size: 20,
-                ),
-                SizedBox(width: 8),
-                Text(
-                  'Permission Disabled',
-                  style: TextStyle(
-                    color: Color(0xFF902A2A),
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'Permission is disabled. Please enable it from your device settings.',
-              style: TextStyle(color: Color(0xFF5C2C2C), fontSize: 13),
-            ),
-            const SizedBox(height: 10),
-            FilledButton.icon(
-              onPressed: () async {
-                await Geolocator.openAppSettings();
-              },
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF27421D),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                minimumSize: const Size(0, 36),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
-                ),
-              ),
-              icon: const Icon(Icons.open_in_new, size: 16),
-              label: const Text(
-                'Open App Settings',
-                style: TextStyle(fontSize: 13),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (_locationState == LocationState.error && _currentPosition == null) {
-      return Container(
-        padding: const EdgeInsets.all(14.0),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF9EAE8),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0xFFF3C7C3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Row(
-              children: [
-                Icon(
-                  Icons.warning_amber_rounded,
-                  color: Color(0xFF902A2A),
-                  size: 20,
-                ),
-                SizedBox(width: 8),
-                Text(
-                  'Location Error',
-                  style: TextStyle(
-                    color: Color(0xFF902A2A),
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              _errorMessage ?? 'Unable to fetch location coordinates.',
-              style: const TextStyle(color: Color(0xFF5C2C2C), fontSize: 13),
-            ),
-            const SizedBox(height: 10),
-            OutlinedButton.icon(
-              onPressed: _checkLocationAndListen,
-              style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFF27421D),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                minimumSize: const Size(0, 36),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
-                ),
-              ),
-              icon: const Icon(Icons.refresh, size: 16),
-              label: const Text(
-                'Retry GPS Query',
-                style: TextStyle(fontSize: 13),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    // Ready state: Display real GPS coordinates
-    final pos = _currentPosition;
-    return Card(
-      color: const Color(0xFFFAFCF5),
-      child: Padding(
-        padding: const EdgeInsets.all(14.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.gps_fixed, color: Color(0xFF27421D), size: 20),
-                const SizedBox(width: 8),
-                const Text(
-                  'Real GPS Position',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF27421D),
-                    fontSize: 14,
-                  ),
-                ),
-                const Spacer(),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFE5ECCF),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 3.5,
-                        backgroundColor: Color(0xFF27421D),
-                      ),
-                      SizedBox(width: 5),
-                      Text(
-                        'Live Stream',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF27421D),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Lat: ${pos != null ? pos.latitude.toStringAsFixed(6) : "N/A"}',
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF27421D),
-                    fontSize: 13,
-                  ),
-                ),
-                Text(
-                  'Long: ${pos != null ? pos.longitude.toStringAsFixed(6) : "N/A"}',
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF27421D),
-                    fontSize: 13,
-                  ),
-                ),
-                Text(
-                  '±${pos?.accuracy.toStringAsFixed(1) ?? "0"}m',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: const Color(0xFF5A7250),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
+          ),
+      ],
     );
   }
 
-  Widget _buildMapPresentationArea() {
-    final pos = _currentPosition;
-
+  Widget _buildNormalBottomBar() {
     return Container(
-      color: const Color(
-        0xFF3B5B2A,
-      ), // Full-screen GIS agricultural map green background
-      child: Stack(
-        alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF3F5EA),
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: const [
+          BoxShadow(color: Colors.black26, blurRadius: 10, offset: Offset(0, 4)),
+        ],
+      ),
+      child: Row(
         children: [
-          // Full-screen background crop grid pattern representing GIS map canvas
-          Positioned.fill(
-            child: CustomPaint(
-              painter: _GridPainter(
-                lineColor: Colors.white.withValues(alpha: 0.16),
-              ),
+          // Disease scan count
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _activeFarm != null ? _activeFarm!.name : 'No Farm Saved',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Color(0xFF27421D)),
+                ),
+                Text(
+                  '${_detections.length} geotagged scans',
+                  style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                ),
+              ],
             ),
           ),
 
-          // Highlighted Crop Plot Box (matching design screenshot)
-          Container(
-            width: 180,
-            height: 180,
-            decoration: BoxDecoration(
-              color: const Color(0xFF2C491F).withValues(alpha: 0.65),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.9),
-                width: 2.2,
-                style: BorderStyle.solid,
-              ),
+          // Fit Farm to Screen
+          if (_activeFarm != null) ...[
+            IconButton.filledTonal(
+              icon: const Icon(Icons.crop_free, size: 20),
+              tooltip: 'Fit Farm',
+              onPressed: () => _fitCameraToFarm(_activeFarm!),
             ),
-            child: const Center(
-              child: CircleAvatar(
-                radius: 22,
-                backgroundColor: Color(0xFFDCE9C7),
-                child: Icon(Icons.eco, color: Color(0xFF27421D), size: 24),
-              ),
-            ),
-          ),
+            const SizedBox(width: 8),
+          ],
 
-          // User Location Blue Dot Indicator (Bottom Right of field)
-          Positioned(
-            right: 85,
-            bottom: 220,
-            child: Container(
-              padding: const EdgeInsets.all(3.5),
-              decoration: const BoxDecoration(
-                shape: BoxShape.circle,
-                color: Colors.white,
-              ),
-              child: Container(
-                width: 18,
-                height: 18,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Color(0xFF2196F3),
-                ),
-              ),
+          // Mark My Farm Button
+          FilledButton.icon(
+            onPressed: _startMarkingFarm,
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF27421D),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
             ),
-          ),
-
-          // Live GPS marker coordinate chip
-          if (pos != null)
-            Positioned(
-              top: 16,
-              left: 16,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.6),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Text(
-                  'GPS: ${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    fontFamily: 'monospace',
-                  ),
-                ),
-              ),
-            ),
-
-          // Floating Layer Control Button (Top Right)
-          Positioned(
-            top: 20,
-            right: 16,
-            child: Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                color: const Color(0xFF243B1A).withValues(alpha: 0.85),
-                shape: BoxShape.circle,
-              ),
-              child: IconButton(
-                icon: const Icon(
-                  Icons.layers_outlined,
-                  color: Colors.white,
-                  size: 22,
-                ),
-                tooltip: 'Field Layers',
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Field Layers overlay toggled'),
-                      duration: Duration(seconds: 1),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ),
-
-          // Informational GIS integration badge (Bottom Left above sheet collapsed height)
-          Positioned(
-            bottom: 140,
-            left: 16,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.65),
-                borderRadius: BorderRadius.circular(22),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 9,
-                    height: 9,
-                    decoration: const BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Color(0xFF66BB6A),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  const Text(
-                    'Map SDK & GIS integration point',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            icon: Icon(_activeFarm == null ? Icons.add_location_alt : Icons.edit_location_alt, size: 18),
+            label: Text(_activeFarm == null ? 'Mark My Farm' : 'Edit Farm'),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildMapControls() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          'Map Controls',
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-            color: Color(0xFF27421D),
+  Widget _buildFarmMarkingHeader() {
+    final area = GeometryService.calculateGeodesicPolygonArea(_markingPoints);
+    final formattedArea = (area / 10000.0).toStringAsFixed(2);
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.8),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.touch_app, color: Color(0xFFFFB74D), size: 18),
+              const SizedBox(width: 8),
+              Text(
+                'Points: ${_markingPoints.length} | Area: $formattedArea ha',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+            ],
           ),
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: _checkLocationAndListen,
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: const Color(0xFFFAFCF5),
-                  foregroundColor: const Color(0xFF27421D),
-                  side: const BorderSide(color: Color(0xFFD2DEC0), width: 1.5),
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(28),
-                  ),
-                ),
-                icon: const Icon(Icons.my_location, size: 18),
-                label: const Text(
-                  'Recentre Position',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Field Layers (GIS integration point)'),
-                      duration: Duration(seconds: 2),
-                    ),
-                  );
-                },
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: const Color(0xFFFAFCF5),
-                  foregroundColor: const Color(0xFF27421D),
-                  side: const BorderSide(color: Color(0xFFD2DEC0), width: 1.5),
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(28),
-                  ),
-                ),
-                icon: const Icon(Icons.layers_outlined, size: 18),
-                label: const Text(
-                  'Field Layers',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-                ),
-              ),
+          if (_markingValidationError != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              _markingValidationError!,
+              style: const TextStyle(color: Color(0xFFFF8A80), fontSize: 11),
             ),
           ],
-        ),
-      ],
-    );
-  }
-}
-
-class _GridPainter extends CustomPainter {
-  final Color lineColor;
-
-  _GridPainter({required this.lineColor});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = lineColor
-      ..strokeWidth = 1.0;
-
-    const double step = 30.0;
-
-    for (double x = 0; x < size.width; x += step) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
-    }
-
-    for (double y = 0; y < size.height; y += step) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _GridPainter oldDelegate) =>
-      oldDelegate.lineColor != lineColor;
-}
-
-class _BottomRightLeafSheetPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final stemPaint = Paint()
-      ..color = const Color(0xFF8BAE68).withValues(alpha: 0.35)
-      ..strokeWidth = 2.0
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    final leafPaint = Paint()
-      ..color = const Color(0xFF7A9D57).withValues(alpha: 0.3)
-      ..style = PaintingStyle.fill;
-
-    final leafOutline = Paint()
-      ..color = const Color(0xFF5A7A3B).withValues(alpha: 0.2)
-      ..strokeWidth = 1.0
-      ..style = PaintingStyle.stroke;
-
-    final path = Path()
-      ..moveTo(size.width, size.height * 0.75)
-      ..quadraticBezierTo(
-        size.width * 0.5,
-        size.height * 0.65,
-        size.width * 0.2,
-        size.height * 0.2,
-      );
-
-    canvas.drawPath(path, stemPaint);
-
-    _drawLeaf(
-      canvas,
-      Offset(size.width * 0.75, size.height * 0.7),
-      2.2,
-      leafPaint,
-      leafOutline,
-    );
-    _drawLeaf(
-      canvas,
-      Offset(size.width * 0.58, size.height * 0.58),
-      -1.8,
-      leafPaint,
-      leafOutline,
-    );
-    _drawLeaf(
-      canvas,
-      Offset(size.width * 0.4, size.height * 0.4),
-      2.0,
-      leafPaint,
-      leafOutline,
+        ],
+      ),
     );
   }
 
-  void _drawLeaf(
-    Canvas canvas,
-    Offset center,
-    double angle,
-    Paint fill,
-    Paint outline,
-  ) {
-    canvas.save();
-    canvas.translate(center.dx, center.dy);
-    canvas.rotate(angle);
+  Widget _buildFarmMarkingBottomBar() {
+    final bool canSave = _markingPoints.length >= 3 && _markingValidationError == null;
 
-    final leafPath = Path()
-      ..moveTo(0, 0)
-      ..cubicTo(10, -15, 18, -10, 24, 0)
-      ..cubicTo(18, 10, 10, 15, 0, 0);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF3F5EA),
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: const [
+          BoxShadow(color: Colors.black26, blurRadius: 10, offset: Offset(0, 4)),
+        ],
+      ),
+      child: Row(
+        children: [
+          // Cancel
+          TextButton(
+            onPressed: _cancelMarkingFarm,
+            child: const Text('Cancel', style: TextStyle(color: Colors.black54)),
+          ),
+          const Spacer(),
 
-    canvas.drawPath(leafPath, fill);
-    canvas.drawPath(leafPath, outline);
-    canvas.restore();
+          // Undo Point
+          IconButton.outlined(
+            icon: const Icon(Icons.undo, size: 20),
+            tooltip: 'Undo Last Point',
+            onPressed: _markingPoints.isNotEmpty ? _undoLastMarkingPoint : null,
+          ),
+          const SizedBox(width: 8),
+
+          // Save Boundary
+          FilledButton.icon(
+            onPressed: canSave ? _saveFarmBoundary : null,
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF27421D),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            ),
+            icon: const Icon(Icons.check, size: 18),
+            label: const Text('Save Boundary'),
+          ),
+        ],
+      ),
+    );
   }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
