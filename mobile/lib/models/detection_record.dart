@@ -20,6 +20,16 @@ class DetectionRecord {
   final String? farmId;
   final DateTime createdAt;
 
+  // ── Progressive assessment lifecycle (updated on each field inspection) ──
+  /// Latest severity level from the most recent field assessment.
+  final String? latestSeverity;       // 'early' | 'moderate' | 'worsening' | 'severe'
+  /// Short summary of the most recent recommendation.
+  final String? latestRecommendation;
+  /// Total number of field assessments completed at this point.
+  final int reviewCount;
+  /// Timestamp of the most recent field assessment.
+  final DateTime? lastReviewedAt;
+
   const DetectionRecord({
     required this.id,
     required this.userId,
@@ -37,6 +47,10 @@ class DetectionRecord {
     this.accuracyMeters,
     this.farmId,
     required this.createdAt,
+    this.latestSeverity,
+    this.latestRecommendation,
+    this.reviewCount = 0,
+    this.lastReviewedAt,
   });
 
   /// True if valid GPS coordinates are attached.
@@ -90,6 +104,10 @@ class DetectionRecord {
       if (accuracyMeters != null) 'accuracyMeters': accuracyMeters,
       if (farmId != null) 'farmId': farmId,
       'createdAt': Timestamp.fromDate(createdAt),
+      if (latestSeverity != null) 'latestSeverity': latestSeverity,
+      if (latestRecommendation != null) 'latestRecommendation': latestRecommendation,
+      'reviewCount': reviewCount,
+      if (lastReviewedAt != null) 'lastReviewedAt': Timestamp.fromDate(lastReviewedAt!),
     };
   }
 
@@ -117,6 +135,12 @@ class DetectionRecord {
       accuracyMeters: (map['accuracyMeters'] as num?)?.toDouble(),
       farmId: map['farmId'] as String?,
       createdAt: parseTimestamp(map['createdAt']),
+      latestSeverity: map['latestSeverity'] as String?,
+      latestRecommendation: map['latestRecommendation'] as String?,
+      reviewCount: (map['reviewCount'] as num?)?.toInt() ?? 0,
+      lastReviewedAt: map['lastReviewedAt'] != null
+          ? parseTimestamp(map['lastReviewedAt'])
+          : null,
     );
   }
 }

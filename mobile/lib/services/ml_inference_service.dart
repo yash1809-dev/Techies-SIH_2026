@@ -156,12 +156,17 @@ class MLInferenceService {
 
     final stopwatch = Stopwatch()..start();
 
-    // Decode, compute blur metric, and preprocess image in background isolate
+    debugPrint('[FP_TRACE] PREPROCESS_START');
     final preprocessed = await compute(_preprocessImageBytes, bytes);
     if (preprocessed == null) {
       throw Exception('Failed to decode or preprocess image bytes.');
     }
+    debugPrint('[FP_TRACE] PREPROCESS_COMPLETE\n  width=${MLInferenceService.inputWidth}\n  height=${MLInferenceService.inputHeight}\n  bytes=${bytes.length}');
+    debugPrint('[FP_TRACE] QUALITY_CHECK_START\n  variance=${preprocessed.blurScore}');
+    final isClear = preprocessed.blurScore >= _blurThreshold;
+    debugPrint('[FP_TRACE] QUALITY_CHECK_RESULT\n  clear=$isClear\n  variance=${preprocessed.blurScore}');
 
+    debugPrint('[FP_TRACE] V4_START');
     final outputTensor = List.generate(
       1,
       (_) => List<double>.filled(numClasses, 0.0),
@@ -172,7 +177,7 @@ class MLInferenceService {
 
     final probabilities = List<double>.from(outputTensor[0]);
 
-    return PredictionResult.evaluate(
+    final result = PredictionResult.evaluate(
       probabilities: probabilities,
       classMapping: _classMapping,
       blurScore: isBlurCheckEnabled ? preprocessed.blurScore : _blurThreshold + 1.0,
@@ -181,6 +186,9 @@ class MLInferenceService {
       blurThreshold: _blurThreshold,
       inferenceTimeMs: stopwatch.elapsedMilliseconds,
     );
+
+    debugPrint('[FP_TRACE] V4_RESULT\n  class=${result.predictedClass}\n  condition=${result.condition}\n  confidence=${result.confidencePercentage}\n  margin=${result.marginPercentage}\n  imageClear=${!result.isBlurry}');
+    return result;
   }
 
   /// Runs inference on a live [CameraImage] frame stream.
@@ -334,16 +342,30 @@ double computeLaplacianVariance(img_lib.Image image) {
   double sumSq = 0.0;
   int count = 0;
 
-  // 3x3 Laplacian operator [[0, 1, 0], [1, -4, 1], [0, 1, 0]]
+  // OpenCV cv2.Laplacian(gray, cv2.CV_64F, ksize=3) formula:
+  // d2x = (topLeft - 2*top + topRight) + 2*(left - 2*center + right) + (bottomLeft - 2*bottom + bottomRight)
+  // d2y = (topLeft - 2*left + bottomLeft) + 2*(top - 2*center + bottom) + (topRight - 2*right + bottomRight)
+  // lap = d2x + d2y
   for (int y = 1; y < height - 1; y++) {
     for (int x = 1; x < width - 1; x++) {
       final center = gray[y * width + x];
+      final topLeft = gray[(y - 1) * width + (x - 1)];
       final top = gray[(y - 1) * width + x];
-      final bottom = gray[(y + 1) * width + x];
+      final topRight = gray[(y - 1) * width + (x + 1)];
       final left = gray[y * width + (x - 1)];
       final right = gray[y * width + (x + 1)];
+      final bottomLeft = gray[(y + 1) * width + (x - 1)];
+      final bottom = gray[(y + 1) * width + x];
+      final bottomRight = gray[(y + 1) * width + (x + 1)];
 
-      final lap = top + bottom + left + right - (4.0 * center);
+      final d2x = (topLeft - 2.0 * top + topRight) +
+          2.0 * (left - 2.0 * center + right) +
+          (bottomLeft - 2.0 * bottom + bottomRight);
+      final d2y = (topLeft - 2.0 * left + bottomLeft) +
+          2.0 * (top - 2.0 * center + bottom) +
+          (topRight - 2.0 * right + bottomRight);
+      final lap = d2x + d2y;
+
       sum += lap;
       sumSq += lap * lap;
       count++;

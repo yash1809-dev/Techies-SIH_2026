@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:app/models/user_profile.dart';
 import 'package:app/models/detection_record.dart';
+import 'package:app/models/field_assessment.dart';
+import 'package:app/models/field_point_context.dart';
 import 'package:app/models/user_settings.dart';
 import 'package:app/models/rag_models.dart';
 import 'package:app/services/auth_service.dart';
@@ -141,5 +143,95 @@ void main() {
       final ex5 = FirebaseAuthException(code: 'network-request-failed');
       expect(AuthService.getFriendlyErrorMessage(ex5), 'Network error. Please check your internet connection.');
     });
+
+    test('FieldAssessment serialization, severity and progression labels', () {
+      final now = DateTime(2026, 8, 25, 12, 0, 0);
+      final assessment = FieldAssessment(
+        id: 'asm_001',
+        detectionId: 'det_987',
+        userId: 'test_uid_12345',
+        createdAt: now,
+        crop: 'Cotton',
+        condition: 'Bacterial Blight',
+        mlPrediction: 'cotton_bacterial_blight',
+        mlConfidence: 0.96,
+        severity: AssessmentSeverity.moderate,
+        progressionStatus: ProgressionStatus.worsening,
+        recommendationSummary: 'Apply copper oxychloride spray per verified guidelines.',
+        actionLevel: ActionLevel.chemical,
+        followUpDays: 3,
+        farmerQuestion: 'The spots have spread to more leaves. What should I do?',
+      );
+
+      expect(assessment.severityLabel, 'Moderate');
+      expect(assessment.progressionLabel, 'Worsening');
+
+      final map = assessment.toMap();
+      expect(map['detectionId'], 'det_987');
+      expect(map['severity'], 'moderate');
+      expect(map['progressionStatus'], 'worsening');
+      expect(map['actionLevel'], 'chemical');
+      expect(map['followUpDays'], 3);
+
+      final reconstructed = FieldAssessment.fromMap(map, 'asm_001');
+      expect(reconstructed.id, 'asm_001');
+      expect(reconstructed.crop, 'Cotton');
+      expect(reconstructed.severity, AssessmentSeverity.moderate);
+      expect(reconstructed.progressionStatus, ProgressionStatus.worsening);
+    });
+
+    test('FieldPointContext constructs properly from DetectionRecord and previous assessments', () {
+      final now = DateTime(2026, 8, 25, 12, 0, 0);
+      final record = DetectionRecord(
+        id: 'det_987',
+        userId: 'test_uid_12345',
+        crop: 'Soybean',
+        prediction: 'soybean_whitefly',
+        condition: 'Whitefly',
+        confidence: 0.92,
+        status: 'validTarget',
+        latitude: 21.1458,
+        longitude: 79.0882,
+        accuracyMeters: 4.5,
+        farmId: 'farm_abc',
+        createdAt: now,
+        latestSeverity: 'moderate',
+        latestRecommendation: 'Monitor yellow sticky traps',
+        reviewCount: 2,
+        lastReviewedAt: now,
+      );
+
+      final assessments = [
+        FieldAssessment(
+          id: 'asm_002',
+          detectionId: 'det_987',
+          userId: 'test_uid_12345',
+          createdAt: now,
+          crop: 'Soybean',
+          condition: 'Whitefly',
+          mlPrediction: 'soybean_whitefly',
+          mlConfidence: 0.92,
+          severity: AssessmentSeverity.moderate,
+          progressionStatus: ProgressionStatus.stable,
+          recommendationSummary: 'Monitor yellow sticky traps',
+          actionLevel: ActionLevel.monitor,
+          followUpDays: 7,
+          farmerQuestion: 'Checking again',
+        ),
+      ];
+
+      final ctx = FieldPointContext.fromRecord(
+        record: record,
+        assessments: assessments,
+        userId: 'test_uid_12345',
+      );
+
+      expect(ctx.isFirstVisit, isFalse);
+      expect(ctx.reviewCount, 2);
+      expect(ctx.lastSeverity, 'moderate');
+      expect(ctx.coordsLabel, '21.14580, 79.08820');
+      expect(ctx.latestAssessment?.id, 'asm_002');
+    });
   });
 }
+

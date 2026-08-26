@@ -3,13 +3,31 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_gemma/flutter_gemma.dart';
 import 'package:flutter_gemma_litertlm/flutter_gemma_litertlm.dart';
 import 'package:flutter_gemma_mediapipe/flutter_gemma_mediapipe.dart';
+import 'package:mapbox_maps_flutter/mapbox_maps_flutter.dart' as mapbox;
 import 'app/app.dart';
+import 'config/map_config.dart';
 import 'firebase_options.dart';
 import 'services/notification_service.dart';
 import 'services/alert_service.dart';
+import 'services/language_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Initialize Mapbox Access Token
+  try {
+    mapbox.MapboxOptions.setAccessToken(MapConfig.mapboxAccessToken);
+    debugPrint('[Mapbox] Access token set.');
+  } catch (e) {
+    debugPrint('[Mapbox] Init error: $e');
+  }
+
+  // Initialize language preferences
+  try {
+    await LanguageService.instance.initialize();
+  } catch (e) {
+    debugPrint('[LanguageService] Init error: $e');
+  }
 
   try {
     await Firebase.initializeApp(

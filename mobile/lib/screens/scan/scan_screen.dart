@@ -1,12 +1,16 @@
 import 'dart:io';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:app/l10n/app_localizations.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../../models/detection_record.dart';
 import '../../../models/prediction_result.dart';
 import '../../../services/auth_service.dart';
 import '../../../services/camera_service.dart';
 import '../../../services/detection_repository.dart';
+import '../../../services/farm_repository.dart';
+import '../../../services/geometry_service.dart';
+import '../../../services/language_service.dart';
 import '../../../services/location_service.dart';
 import '../../../services/ml_inference_service.dart';
 import 'widgets/prediction_card.dart';
@@ -213,12 +217,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
       });
 
       final XFile? imageFile = await _cameraService.capturePhoto();
-      if (imageFile == null) {
-        setState(() {
-          _isDeepInferring = false;
-        });
-        return;
-      }
+      if (imageFile == null) return;
 
       final File file = File(imageFile.path);
       final int fileSizeBytes = await file.length();
@@ -235,36 +234,9 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
 
       // Run high-resolution deep classification
       final prediction = await _mlService.classifyImageFile(file);
+      debugPrint('[SCAN] ML RESULT:\n  crop=${prediction.crop}\n  condition=${prediction.condition}\n  confidence=${prediction.confidence}');
 
-      // Acquire real device GPS coordinates at the time of scan
-      final gpsCoord = await LocationService.instance.getCurrentPosition();
-
-      // Save to authenticated user's private detection history with GPS geotag
-      final currentUid = AuthService.instance.currentUid;
-      if (currentUid != null) {
-        try {
-          final record = DetectionRecord(
-            id: '',
-            userId: currentUid,
-            crop: prediction.crop,
-            prediction: prediction.predictedClass,
-            condition: prediction.condition,
-            confidence: prediction.confidence,
-            margin: prediction.margin,
-            blurScore: prediction.blurScore,
-            status: prediction.state.name,
-            imageUrl: imageFile.path,
-            latitude: gpsCoord?.latitude,
-            longitude: gpsCoord?.longitude,
-            accuracyMeters: gpsCoord?.accuracyMeters,
-            createdAt: DateTime.now(),
-          );
-          await DetectionRepository.instance.saveDetection(record);
-        } catch (_) {
-          // Gracefully continue if Firestore is offline
-        }
-      }
-
+      // Set prediction result immediately and exit inferring state
       if (mounted) {
         setState(() {
           _capturedImage = imageFile;
@@ -285,17 +257,75 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
           ),
         );
       }
+
+      // Acquire real device GPS coordinates at the time of scan and persist to Firestore
+      try {
+        final gpsCoord = await LocationService.instance.getCurrentPosition();
+        debugPrint('[SCAN] GPS:\n  latitude=${gpsCoord?.latitude}\n  longitude=${gpsCoord?.longitude}\n  accuracy=${gpsCoord?.accuracyMeters}');
+
+        final currentUid = AuthService.instance.currentUid;
+        String? matchedFarmId;
+        String? matchedFarmName;
+        bool isInside = false;
+        if (gpsCoord != null && currentUid != null) {
+          try {
+            final farms = await FarmRepository.instance.getUserFarms(currentUid);
+            for (final farm in farms) {
+              final inside = farm.boundary.length >= 3 &&
+                  GeometryService.isPointInsidePolygon(gpsCoord, farm.boundary);
+              if (inside) {
+                matchedFarmId = farm.id;
+                matchedFarmName = farm.name;
+                isInside = true;
+                break;
+              }
+            }
+          } catch (e) {
+            debugPrint('[SCAN] Farm lookup error: $e');
+          }
+        }
+        debugPrint('[SCAN] FARM:\n  farmId=$matchedFarmId\n  farmName=$matchedFarmName\n  inside=$isInside');
+
+        if (currentUid != null) {
+          final record = DetectionRecord(
+            id: '',
+            userId: currentUid,
+            crop: prediction.crop,
+            prediction: prediction.predictedClass,
+            condition: prediction.condition,
+            confidence: prediction.confidence,
+            margin: prediction.margin,
+            blurScore: prediction.blurScore,
+            status: prediction.state.name,
+            imageUrl: imageFile.path,
+            latitude: gpsCoord?.latitude,
+            longitude: gpsCoord?.longitude,
+            accuracyMeters: gpsCoord?.accuracyMeters,
+            farmId: matchedFarmId,
+            createdAt: DateTime.now(),
+          );
+          final savedId = await DetectionRepository.instance.saveDetection(record);
+          debugPrint('[SCAN] Detection saved successfully with ID: $savedId');
+        } else {
+          debugPrint('[SCAN] Warning: currentUid is null, cannot save detection to Firestore');
+        }
+      } catch (geoError, stack) {
+        debugPrint('[SCAN] Geotagging/Firestore error: $geoError\n$stack');
+      }
     } catch (e) {
       if (mounted) {
-        setState(() {
-          _isDeepInferring = false;
-        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Classification failed: $e'),
             backgroundColor: Colors.red,
           ),
         );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isDeepInferring = false;
+        });
       }
     }
   }
@@ -492,13 +522,15 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     // Current active prediction to display in diagnostics card
     final activeResult = _capturedPredictionResult ?? _livePredictionResult;
+    final l10n = AppLocalizations.of(context)!;
+    final isHindi = LanguageService.instance.isHindi;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
-        title: const Text(
-          'Crop & Pest Scanner',
-          style: TextStyle(
+        title: Text(
+          l10n.scanHeader,
+          style: const TextStyle(
             color: Color(0xFF27421D),
             fontWeight: FontWeight.bold,
             fontSize: 22,
@@ -514,13 +546,13 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
                 _cameraService.isFlashOn ? Icons.flash_on : Icons.flash_off,
                 color: const Color(0xFF27421D),
               ),
-              tooltip: 'Toggle Flashlight',
+              tooltip: _cameraService.isFlashOn ? l10n.flashOff : l10n.flashOn,
               onPressed: _cameraService.toggleFlash,
             ),
           // Threshold settings
           IconButton(
             icon: const Icon(Icons.tune, color: Color(0xFF27421D)),
-            tooltip: 'Confidence Settings',
+            tooltip: isHindi ? 'विश्वास स्तर सेटिंग' : 'Confidence Settings',
             onPressed: _showConfidenceThresholdDialog,
           ),
           // Camera Switch
@@ -529,7 +561,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
               padding: const EdgeInsets.only(right: 12.0),
               child: IconButton(
                 icon: const Icon(Icons.flip_camera_ios, color: Color(0xFF27421D)),
-                tooltip: 'Switch Camera',
+                tooltip: l10n.switchCamera,
                 onPressed: _cameraService.switchCamera,
               ),
             ),
@@ -887,6 +919,8 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
     }
 
     final isCapturing = _cameraService.isTakingPicture || _isDeepInferring;
+    final l10n = AppLocalizations.of(context)!;
+    final isHindi = LanguageService.instance.isHindi;
 
     return Row(
       children: [
@@ -915,7 +949,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
                     ),
                   )
                 : const Icon(Icons.camera_alt_outlined),
-            label: Text(isCapturing ? 'Analyzing Crop...' : 'Capture Image'),
+            label: Text(isCapturing ? l10n.analyzingCrop : l10n.takePhoto),
           ),
         ),
         const SizedBox(width: 10),
@@ -937,7 +971,9 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
               _isLiveScanEnabled ? Icons.sensors : Icons.sensors_off,
               size: 20,
             ),
-            label: Text(_isLiveScanEnabled ? 'Live: ON' : 'Live: OFF'),
+            label: Text(_isLiveScanEnabled
+                ? (isHindi ? 'लाइव: चालू' : 'Live: ON')
+                : (isHindi ? 'लाइव: बंद' : 'Live: OFF')),
           ),
         ),
       ],
@@ -947,6 +983,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
   Widget _buildCapturedImageSection() {
     final metadata = _capturedImageMetadata;
     final prediction = _capturedPredictionResult;
+    final isHindi = LanguageService.instance.isHindi;
 
     return Card(
       color: const Color(0xFFFAFCF5),
@@ -961,21 +998,21 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
         children: [
           ListTile(
             leading: const Icon(Icons.image_outlined, color: Color(0xFF27421D)),
-            title: const Text(
-              'Captured Photograph',
-              style: TextStyle(
+            title: Text(
+              isHindi ? 'ली गई तस्वीर' : 'Captured Photograph',
+              style: const TextStyle(
                 fontWeight: FontWeight.bold,
                 color: Color(0xFF27421D),
               ),
             ),
             subtitle: Text(
               prediction != null
-                  ? 'Diagnosis: ${prediction.displayTitle}'
-                  : 'Saved at ${metadata?['timestamp'] ?? ''}',
+                  ? '${isHindi ? "निदान" : "Diagnosis"}: ${prediction.displayTitle}'
+                  : '${isHindi ? "सहेजा गया" : "Saved at"} ${metadata?['timestamp'] ?? ''}',
             ),
             trailing: IconButton(
               icon: const Icon(Icons.close),
-              tooltip: 'Clear image',
+              tooltip: isHindi ? 'हटाएं' : 'Clear image',
               onPressed: _clearCapturedImage,
             ),
           ),

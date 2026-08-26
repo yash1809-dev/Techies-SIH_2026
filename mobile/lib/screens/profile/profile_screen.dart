@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:app/l10n/app_localizations.dart';
 import 'package:intl/intl.dart';
 import '../../models/user_profile.dart';
 import '../../services/auth_service.dart';
+import '../../services/language_service.dart';
 import '../../services/user_repository.dart';
 import '../history/detection_history_screen.dart';
 
@@ -14,13 +16,15 @@ class ProfileScreen extends StatelessWidget {
     final authService = AuthService.instance;
     final userRepository = UserRepository.instance;
     final uid = authService.currentUid;
+    final l10n = AppLocalizations.of(context)!;
+    final langService = LanguageService.instance;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
-        title: const Text(
-          'Farmer Profile',
-          style: TextStyle(
+        title: Text(
+          l10n.profileTitle,
+          style: const TextStyle(
             color: Color(0xFF27421D),
             fontWeight: FontWeight.bold,
             fontSize: 22,
@@ -34,189 +38,252 @@ class ProfileScreen extends StatelessWidget {
           final user = authService.currentUser;
           final profile = snapshot.data;
 
-          final displayName = profile?.name ?? user?.displayName ?? 'Farmer';
+          final displayName = profile?.name ?? user?.displayName ?? (langService.isHindi ? 'किसान' : 'Farmer');
           final email = profile?.email ?? user?.email ?? (uid == null ? 'farmer@example.com' : '');
-          final displayUid = uid ?? 'Guest User';
+          final displayUid = uid ?? l10n.guestUser;
           final memberSince = profile != null
-              ? DateFormat('MMMM yyyy').format(profile.createdAt)
-              : 'Recently';
+              ? DateFormat('MMMM yyyy', langService.languageCode).format(profile.createdAt)
+              : (langService.isHindi ? 'हाल ही में' : 'Recently');
 
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-                  child: Column(
-                    children: [
-                      const SizedBox(height: 12),
+          return SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+            child: Column(
+              children: [
+                const SizedBox(height: 12),
 
-                      // Profile Avatar
-                      Center(
-                        child: Container(
-                          width: 92,
-                          height: 92,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: const Color(0xFFDCE9C7),
-                            border: Border.all(color: const Color(0xFFC5D9A5), width: 2),
-                          ),
-                          child: Center(
-                            child: Text(
-                              displayName.isNotEmpty ? displayName[0].toUpperCase() : 'F',
-                              style: const TextStyle(
-                                fontSize: 36,
-                                fontWeight: FontWeight.bold,
-                                color: Color(0xFF27421D),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-
-                      // Name & Email
-                      Text(
-                        displayName,
+                // Profile Avatar
+                Center(
+                  child: Container(
+                    width: 92,
+                    height: 92,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: const Color(0xFFDCE9C7),
+                      border: Border.all(color: const Color(0xFFC5D9A5), width: 2),
+                    ),
+                    child: Center(
+                      child: Text(
+                        displayName.isNotEmpty ? displayName[0].toUpperCase() : 'F',
                         style: const TextStyle(
-                          fontSize: 20,
+                          fontSize: 36,
                           fontWeight: FontWeight.bold,
                           color: Color(0xFF27421D),
                         ),
                       ),
-                      const SizedBox(height: 3),
-                      Text(
-                        email,
-                        style: const TextStyle(fontSize: 13, color: Color(0xFF5A7250)),
-                      ),
-                      const SizedBox(height: 20),
-
-                      // Account Details Section
-                      const Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          'Account Information',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFF27421D),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-
-                      _buildProfileInfoCard(
-                        icon: Icons.person_outline,
-                        title: 'Full Name',
-                        subtitle: displayName,
-                      ),
-                      _buildProfileInfoCard(
-                        icon: Icons.email_outlined,
-                        title: 'Email Address',
-                        subtitle: email,
-                      ),
-                      _buildProfileInfoCard(
-                        icon: Icons.calendar_today_outlined,
-                        title: 'Member Since',
-                        subtitle: memberSince,
-                      ),
-                      _buildProfileInfoCard(
-                        icon: Icons.fingerprint,
-                        title: 'User ID (UID)',
-                        subtitle: displayUid,
-                      ),
-
-                      const SizedBox(height: 16),
-
-                      // Diagnosis History Navigation Card
-                      Card(
-                        color: const Color(0xFFFAFCF5),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          side: const BorderSide(color: Color(0xFFE2E9D4), width: 1.2),
-                        ),
-                        child: ListTile(
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                          leading: Container(
-                            width: 44,
-                            height: 44,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFEAF1DB),
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: const Icon(Icons.history_outlined, color: Color(0xFF27421D), size: 24),
-                          ),
-                          title: const Text(
-                            'Diagnosis History',
-                            style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF27421D),
-                            ),
-                          ),
-                          subtitle: const Text(
-                            'View saved crop disease & pest detections',
-                            style: TextStyle(fontSize: 12.5, color: Color(0xFF5A7250)),
-                          ),
-                          trailing: const Icon(Icons.chevron_right, color: Color(0xFF7A936A)),
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => const DetectionHistoryScreen(),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-
-                      const SizedBox(height: 18),
-
-                      // Edit Profile Button
-                      SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton.icon(
-                          onPressed: () => _showEditNameDialog(context, displayName),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: const Color(0xFF27421D),
-                            side: const BorderSide(color: Color(0xFF27421D), width: 1.4),
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                          ),
-                          icon: const Icon(Icons.edit_outlined, size: 18),
-                          label: const Text(
-                            'Edit Name',
-                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      ),
-
-                      const SizedBox(height: 10),
-
-                      // Sign Out Button
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          onPressed: () => _confirmSignOut(context),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: Colors.red.shade700,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                          ),
-                          icon: const Icon(Icons.logout, size: 18),
-                          label: const Text(
-                            'Sign Out',
-                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 20),
-                    ],
+                    ),
                   ),
-                );
-              },
+                ),
+                const SizedBox(height: 12),
+
+                // Name & Email
+                Text(
+                  displayName,
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF27421D),
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  email,
+                  style: const TextStyle(fontSize: 13, color: Color(0xFF5A7250)),
+                ),
+                const SizedBox(height: 20),
+
+                // Language Selection Card
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    l10n.languageTitle,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF27421D),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+
+                Card(
+                  color: const Color(0xFFFAFCF5),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    side: const BorderSide(color: Color(0xFFE2E9D4), width: 1.2),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    child: ValueListenableBuilder<Locale>(
+                      valueListenable: langService.localeNotifier,
+                      builder: (context, currentLoc, _) {
+                        return Row(
+                          children: [
+                            Expanded(
+                              child: ChoiceChip(
+                                label: const Center(child: Text('English', style: TextStyle(fontWeight: FontWeight.bold))),
+                                selected: currentLoc.languageCode == 'en',
+                                selectedColor: const Color(0xFF27421D),
+                                labelStyle: TextStyle(
+                                  color: currentLoc.languageCode == 'en' ? Colors.white : const Color(0xFF27421D),
+                                ),
+                                onSelected: (sel) {
+                                  if (sel) langService.setLocale(const Locale('en'));
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: ChoiceChip(
+                                label: const Center(child: Text('हिन्दी (Hindi)', style: TextStyle(fontWeight: FontWeight.bold))),
+                                selected: currentLoc.languageCode == 'hi',
+                                selectedColor: const Color(0xFF27421D),
+                                labelStyle: TextStyle(
+                                  color: currentLoc.languageCode == 'hi' ? Colors.white : const Color(0xFF27421D),
+                                ),
+                                onSelected: (sel) {
+                                  if (sel) langService.setLocale(const Locale('hi'));
+                                },
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 16),
+
+                // Account Details Section
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    l10n.accountInformation,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF27421D),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+
+                _buildProfileInfoCard(
+                  icon: Icons.person_outline,
+                  title: l10n.fullNameLabel,
+                  subtitle: displayName,
+                ),
+                _buildProfileInfoCard(
+                  icon: Icons.email_outlined,
+                  title: l10n.emailLabel,
+                  subtitle: email,
+                ),
+                _buildProfileInfoCard(
+                  icon: Icons.calendar_today_outlined,
+                  title: l10n.memberSince,
+                  subtitle: memberSince,
+                ),
+                _buildProfileInfoCard(
+                  icon: Icons.fingerprint,
+                  title: l10n.userIdLabel,
+                  subtitle: displayUid,
+                ),
+
+                const SizedBox(height: 16),
+
+                // Diagnosis History Navigation Card
+                Card(
+                  color: const Color(0xFFFAFCF5),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    side: const BorderSide(color: Color(0xFFE2E9D4), width: 1.2),
+                  ),
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                    leading: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEAF1DB),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Icon(Icons.history_outlined, color: Color(0xFF27421D), size: 24),
+                    ),
+                    title: Text(
+                      l10n.diagnosisHistory,
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF27421D),
+                      ),
+                    ),
+                    subtitle: Text(
+                      l10n.diagnosisHistorySubtitle,
+                      style: const TextStyle(fontSize: 12.5, color: Color(0xFF5A7250)),
+                    ),
+                    trailing: const Icon(Icons.chevron_right, color: Color(0xFF7A936A)),
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const DetectionHistoryScreen(),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+
+                const SizedBox(height: 18),
+
+                // Edit Profile Button
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () => _showEditNameDialog(context, displayName, l10n),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF27421D),
+                      side: const BorderSide(color: Color(0xFF27421D), width: 1.4),
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                    ),
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    label: Text(
+                      l10n.editNameTitle,
+                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 10),
+
+                // Sign Out Button
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () => _confirmSignOut(context, l10n),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.red.shade700,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                    ),
+                    icon: const Icon(Icons.logout, size: 18),
+                    label: Text(
+                      l10n.signOutButton,
+                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+              ],
             ),
+          );
+        },
+      ),
     );
   }
 
@@ -265,7 +332,7 @@ class ProfileScreen extends StatelessWidget {
     );
   }
 
-  void _showEditNameDialog(BuildContext context, String currentName) {
+  void _showEditNameDialog(BuildContext context, String currentName, AppLocalizations l10n) {
     final controller = TextEditingController(text: currentName);
     showDialog(
       context: context,
@@ -273,15 +340,15 @@ class ProfileScreen extends StatelessWidget {
         return AlertDialog(
           backgroundColor: const Color(0xFFFAFCF5),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: const Text(
-            'Edit Name',
-            style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF27421D)),
+          title: Text(
+            l10n.editNameTitle,
+            style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF27421D)),
           ),
           content: TextField(
             controller: controller,
             textCapitalization: TextCapitalization.words,
             decoration: InputDecoration(
-              labelText: 'Full Name',
+              labelText: l10n.fullNameLabel,
               filled: true,
               fillColor: Colors.white,
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
@@ -290,7 +357,7 @@ class ProfileScreen extends StatelessWidget {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel', style: TextStyle(color: Color(0xFF5A7250))),
+              child: Text(l10n.cancel, style: const TextStyle(color: Color(0xFF5A7250))),
             ),
             FilledButton(
               style: FilledButton.styleFrom(
@@ -304,12 +371,12 @@ class ProfileScreen extends StatelessWidget {
                   await AuthService.instance.updateDisplayName(newName);
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Profile updated successfully.')),
+                      SnackBar(content: Text(l10n.profileUpdated)),
                     );
                   }
                 }
               },
-              child: const Text('Save'),
+              child: Text(l10n.save),
             ),
           ],
         );
@@ -317,25 +384,25 @@ class ProfileScreen extends StatelessWidget {
     );
   }
 
-  void _confirmSignOut(BuildContext context) {
+  void _confirmSignOut(BuildContext context, AppLocalizations l10n) {
     showDialog(
       context: context,
       builder: (ctx) {
         return AlertDialog(
           backgroundColor: const Color(0xFFFAFCF5),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: const Text(
-            'Sign Out',
-            style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF27421D)),
+          title: Text(
+            l10n.signOutConfirmTitle,
+            style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF27421D)),
           ),
-          content: const Text(
-            'Are you sure you want to sign out of your account?',
-            style: TextStyle(fontSize: 14, color: Color(0xFF5A7250)),
+          content: Text(
+            l10n.signOutConfirmMessage,
+            style: const TextStyle(fontSize: 14, color: Color(0xFF5A7250)),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel', style: TextStyle(color: Color(0xFF5A7250))),
+              child: Text(l10n.cancel, style: const TextStyle(color: Color(0xFF5A7250))),
             ),
             FilledButton(
               style: FilledButton.styleFrom(
@@ -346,7 +413,7 @@ class ProfileScreen extends StatelessWidget {
                 Navigator.pop(ctx);
                 await AuthService.instance.signOut();
               },
-              child: const Text('Sign Out'),
+              child: Text(l10n.signOutButton),
             ),
           ],
         );

@@ -1,16 +1,24 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:app/l10n/app_localizations.dart';
 import 'package:mapbox_maps_flutter/mapbox_maps_flutter.dart' as mapbox;
 import '../../config/map_config.dart';
 import '../../models/detection_record.dart';
 import '../../models/farm_model.dart';
+import '../../models/field_point_context.dart';
 import '../../models/navigation_models.dart';
+import '../../models/weather_model.dart';
 import '../../services/auth_service.dart';
 import '../../services/detection_repository.dart';
 import '../../services/farm_repository.dart';
+import '../../services/field_assessment_repository.dart';
 import '../../services/geometry_service.dart';
+import '../../services/language_service.dart';
 import '../../services/location_service.dart';
 import '../../services/routing_service.dart';
+import '../../services/weather_service.dart';
+import '../assistant/field_assistant_screen.dart';
 import 'widgets/farm_marker_sheet.dart';
 import 'widgets/navigation_hud.dart';
 
@@ -31,11 +39,13 @@ class _MapScreenState extends State<MapScreen> {
   mapbox.MapboxMap? _mapboxMap;
   mapbox.PolygonAnnotationManager? _polygonManager;
   mapbox.PolylineAnnotationManager? _polylineManager;
+  mapbox.CircleAnnotationManager? _circleManager;
   mapbox.PointAnnotationManager? _pointManager;
 
   MapInteractionMode _interactionMode = MapInteractionMode.normal;
   LocationQualityLevel _locationQuality = LocationQualityLevel.unavailable;
   GeoCoordinate? _currentLocation;
+  bool _isInsideFarm = false; // true when device GPS is inside active farm boundary
 
   // Farm state
   List<FarmModel> _userFarms = [];
@@ -89,9 +99,14 @@ class _MapScreenState extends State<MapScreen> {
     LocationService.instance.startTracking(distanceFilterMeters: 2);
     _locationStreamSubscription = LocationService.instance.positionStream.listen((newPos) {
       if (!mounted) return;
+      final insideFarm = _activeFarm != null &&
+          _activeFarm!.boundary.length >= 3 &&
+          GeometryService.isPointInsidePolygon(
+              newPos, _activeFarm!.boundary);
       setState(() {
         _currentLocation = newPos;
         _locationQuality = LocationService.evaluateQuality(newPos.accuracyMeters);
+        _isInsideFarm = insideFarm;
       });
       _renderMapLayers();
     });
@@ -116,10 +131,17 @@ class _MapScreenState extends State<MapScreen> {
       // 4. Listen to authenticated user's disease scans
       _detectionsSubscription = DetectionRepository.instance.streamUserDetections(uid).listen((scans) {
         if (!mounted) return;
+        debugPrint('[MAP] FIRESTORE SNAPSHOT RECEIVED: totalDetections=${scans.length}');
         setState(() {
           _detections = scans.where((s) => s.hasLocation).toList();
         });
+        if (_activeFarm != null) {
+          debugPrint('[MAP] SELECTED FARM: farmId=${_activeFarm!.id} name=${_activeFarm!.name}');
+          debugPrint('[MAP] FILTER: selectedFarmId=${_activeFarm!.id} matchingDetections=${_filteredDetections.length}');
+        }
         _renderMapLayers();
+      }, onError: (e) {
+        debugPrint('[MAP] Detections stream error: $e');
       });
     }
 
@@ -143,7 +165,22 @@ class _MapScreenState extends State<MapScreen> {
 
     _polygonManager = await controller.annotations.createPolygonAnnotationManager();
     _polylineManager = await controller.annotations.createPolylineAnnotationManager();
+    _circleManager = await controller.annotations.createCircleAnnotationManager();
     _pointManager = await controller.annotations.createPointAnnotationManager();
+
+    // Enable the blue current-location puck (Google Maps-style dot).
+    // Uses the device's native GPS — the same source as LocationService.
+    // Pulsing ring reflects GPS accuracy visually.
+    await controller.location.updateSettings(
+      mapbox.LocationComponentSettings(
+        enabled: true,
+        pulsingEnabled: true,
+        pulsingColor: const Color(0xFF2196F3).toARGB32(),
+        locationPuck: mapbox.LocationPuck(
+          locationPuck2D: mapbox.DefaultLocationPuck2D(),
+        ),
+      ),
+    );
 
     _renderMapLayers();
 
@@ -170,7 +207,7 @@ class _MapScreenState extends State<MapScreen> {
       DetectionRecord? closestScan;
       double minDistance = double.infinity;
 
-      for (final scan in _detections) {
+      for (final scan in _filteredDetections) {
         if (scan.latitude != null && scan.longitude != null) {
           final scanCoord = GeoCoordinate(latitude: scan.latitude!, longitude: scan.longitude!);
           final dist = GeometryService.calculateHaversineDistance(tapCoord, scanCoord);
@@ -194,6 +231,7 @@ class _MapScreenState extends State<MapScreen> {
     try {
       await _polygonManager?.deleteAll();
       await _polylineManager?.deleteAll();
+      await _circleManager?.deleteAll();
       await _pointManager?.deleteAll();
 
       // 1. Render Active Farm Boundary Polygon
@@ -273,27 +311,60 @@ class _MapScreenState extends State<MapScreen> {
 
       // 4. Render Disease Scan Markers
       if (_interactionMode == MapInteractionMode.normal) {
-        for (final scan in _detections) {
+        final listToRender = _filteredDetections;
+        debugPrint('[MAP] Rendering ${listToRender.length} disease markers on map');
+        for (final scan in listToRender) {
           if (scan.latitude != null && scan.longitude != null) {
+            debugPrint('[MAP] MARKER:\n  creating marker\n  latitude=${scan.latitude}\n  longitude=${scan.longitude}');
+            // 1. Crisp, prominent circular marker (Red for disease, Green for healthy)
+            await _circleManager?.create(
+              mapbox.CircleAnnotationOptions(
+                geometry: mapbox.Point(
+                  coordinates: mapbox.Position(scan.longitude!, scan.latitude!),
+                ),
+                circleColor: scan.statusColor.toARGB32(),
+                circleRadius: 10.0,
+                circleStrokeWidth: 2.5,
+                circleStrokeColor: Colors.white.toARGB32(),
+              ),
+            );
+
+            // 2. Text label for crop
             await _pointManager?.create(
               mapbox.PointAnnotationOptions(
                 geometry: mapbox.Point(
                   coordinates: mapbox.Position(scan.longitude!, scan.latitude!),
                 ),
-                iconColor: scan.statusColor.toARGB32(),
-                iconSize: 1.3,
                 textField: scan.crop,
                 textColor: Colors.white.toARGB32(),
                 textSize: 11.0,
-                textOffset: [0.0, 1.2],
+                textOffset: [0.0, 1.3],
+                textHaloColor: Colors.black.toARGB32(),
+                textHaloWidth: 1.0,
               ),
             );
           }
         }
       }
     } catch (e) {
-      debugPrint('[MapScreen] Render annotations error: $e');
+      debugPrint('[MAP] Render annotations error: $e');
     }
+  }
+
+  /// Detections filtered for active farm (or all with location if no farm selected).
+  List<DetectionRecord> get _filteredDetections {
+    final withLoc = _detections.where((s) => s.hasLocation).toList();
+    if (_activeFarm == null) return withLoc;
+    return withLoc.where((s) =>
+      s.farmId == _activeFarm!.id ||
+      (_activeFarm!.boundary.length >= 3 &&
+       s.latitude != null &&
+       s.longitude != null &&
+       GeometryService.isPointInsidePolygon(
+         GeoCoordinate(latitude: s.latitude!, longitude: s.longitude!),
+         _activeFarm!.boundary,
+       ))
+    ).toList();
   }
 
   void _moveCameraTo(double lat, double lng, {double zoom = 17.0}) {
@@ -476,6 +547,51 @@ class _MapScreenState extends State<MapScreen> {
           Navigator.pop(ctx);
           _startNavigatingToScan(scan);
         },
+        onAskAssistant: (attachedImages) async {
+          Navigator.pop(ctx);
+          await _openFieldAssistant(scan, attachedImages: attachedImages);
+        },
+      ),
+    );
+  }
+
+  /// Loads previous assessments + weather then pushes FieldAssistantScreen.
+  Future<void> _openFieldAssistant(DetectionRecord scan, {List<File>? attachedImages}) async {
+    final uid = AuthService.instance.currentUid;
+    if (uid == null) return;
+
+    // Fetch previous assessments for this detection point
+    final previousAssessments = await FieldAssessmentRepository.instance
+        .fetchAssessments(uid, scan.id, limit: 5);
+
+    // Optionally fetch fresh weather for the farm location
+    WeatherData? weather;
+    try {
+      final lat = scan.latitude ?? _activeFarm?.center.latitude;
+      final lng = scan.longitude ?? _activeFarm?.center.longitude;
+      if (lat != null && lng != null) {
+        weather = await WeatherService.instance.getWeather(lat, lng);
+      }
+    } catch (_) {
+      // Weather is optional context — continue without it
+    }
+
+    // Build the FieldPointContext for the assistant
+    final context = FieldPointContext.fromRecord(
+      record: scan,
+      assessments: previousAssessments,
+      userId: uid,
+      weather: weather,
+    );
+
+    if (!mounted) return;
+    await Navigator.push(
+      this.context,
+      MaterialPageRoute(
+        builder: (_) => FieldAssistantScreen(
+          fieldContext: context,
+          initialImages: attachedImages,
+        ),
       ),
     );
   }
@@ -528,6 +644,9 @@ class _MapScreenState extends State<MapScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final isHindi = LanguageService.instance.isHindi;
+
     return Scaffold(
       backgroundColor: const Color(0xFF27421D),
       appBar: AppBar(
@@ -536,8 +655,10 @@ class _MapScreenState extends State<MapScreen> {
         scrolledUnderElevation: 0,
         title: Text(
           _interactionMode == MapInteractionMode.markingFarm
-              ? 'Mark Farm Boundary'
-              : (_interactionMode == MapInteractionMode.navigating ? 'Navigating Field' : 'Farm Map'),
+              ? (isHindi ? 'खेत की सीमा तय करें' : 'Mark Farm Boundary')
+              : (_interactionMode == MapInteractionMode.navigating
+                  ? (isHindi ? 'खेत में मार्गदर्शन' : 'Navigating Field')
+                  : l10n.mapTitle),
           style: const TextStyle(
             color: Colors.white,
             fontWeight: FontWeight.bold,
@@ -552,7 +673,9 @@ class _MapScreenState extends State<MapScreen> {
               _isSatellite ? Icons.satellite_alt : Icons.map_outlined,
               color: Colors.white,
             ),
-            tooltip: _isSatellite ? 'Outdoors Map' : 'Satellite View',
+            tooltip: _isSatellite
+                ? (isHindi ? 'मानचित्र दृश्य' : 'Outdoors Map')
+                : (isHindi ? 'सैटेलाइट दृश्य' : 'Satellite View'),
             onPressed: () {
               setState(() {
                 _isSatellite = !_isSatellite;
@@ -565,7 +688,7 @@ class _MapScreenState extends State<MapScreen> {
           // Recentre GPS
           IconButton(
             icon: const Icon(Icons.my_location, color: Colors.white),
-            tooltip: 'My Location',
+            tooltip: l10n.currentLocation,
             onPressed: () async {
               final pos = await LocationService.instance.getCurrentPosition();
               if (pos != null) {
@@ -617,7 +740,7 @@ class _MapScreenState extends State<MapScreen> {
             Positioned(
               top: 12,
               left: 16,
-              child: _buildGpsAndFarmBadge(),
+              child: _buildGpsAndFarmBadge(l10n, isHindi),
             ),
 
           // 5. Normal Bottom Actions (Mark Farm / Fit Farm / Scans Summary)
@@ -626,7 +749,7 @@ class _MapScreenState extends State<MapScreen> {
               bottom: 24,
               left: 16,
               right: 16,
-              child: _buildNormalBottomBar(),
+              child: _buildNormalBottomBar(l10n, isHindi),
             ),
 
           // 6. Farm Marking Bottom Action Buttons
@@ -635,33 +758,33 @@ class _MapScreenState extends State<MapScreen> {
               bottom: 24,
               left: 16,
               right: 16,
-              child: _buildFarmMarkingBottomBar(),
+              child: _buildFarmMarkingBottomBar(l10n),
             ),
         ],
       ),
     );
   }
 
-  Widget _buildGpsAndFarmBadge() {
+  Widget _buildGpsAndFarmBadge(AppLocalizations l10n, bool isHindi) {
     Color badgeColor = Colors.grey;
-    String statusText = 'Acquiring GPS';
+    String statusText = isHindi ? 'जीपीएस खोजा जा रहा है' : 'Acquiring GPS';
 
     switch (_locationQuality) {
       case LocationQualityLevel.high:
         badgeColor = const Color(0xFF4CAF50);
-        statusText = 'GPS ±${_currentLocation?.accuracyMeters?.toStringAsFixed(1) ?? "0"}m';
+        statusText = '${l10n.gpsHigh} (±${_currentLocation?.accuracyMeters?.toStringAsFixed(1) ?? "0"}m)';
         break;
       case LocationQualityLevel.acceptable:
         badgeColor = const Color(0xFFFF9800);
-        statusText = 'GPS ±${_currentLocation?.accuracyMeters?.toStringAsFixed(1) ?? "0"}m';
+        statusText = '${l10n.gpsMedium} (±${_currentLocation?.accuracyMeters?.toStringAsFixed(1) ?? "0"}m)';
         break;
       case LocationQualityLevel.poor:
         badgeColor = const Color(0xFFF44336);
-        statusText = 'Weak GPS (±${_currentLocation?.accuracyMeters?.toStringAsFixed(0) ?? "0"}m)';
+        statusText = '${l10n.gpsLow} (±${_currentLocation?.accuracyMeters?.toStringAsFixed(0) ?? "0"}m)';
         break;
       case LocationQualityLevel.unavailable:
         badgeColor = Colors.grey;
-        statusText = 'No GPS Signal';
+        statusText = l10n.gpsUnavailable;
         break;
     }
 
@@ -690,7 +813,7 @@ class _MapScreenState extends State<MapScreen> {
         ),
         const SizedBox(height: 6),
 
-        // Active Farm Badge
+        // Active Farm Badge with containment status
         if (_activeFarm != null)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -704,8 +827,22 @@ class _MapScreenState extends State<MapScreen> {
                 const Icon(Icons.agriculture, color: Color(0xFF81C784), size: 14),
                 const SizedBox(width: 6),
                 Text(
-                  '${_activeFarm!.name} (${_activeFarm!.formattedArea})',
+                  _activeFarm!.name,
                   style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: _isInsideFarm
+                        ? const Color(0xFF4CAF50).withValues(alpha: 0.85)
+                        : const Color(0xFFFF9800).withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    _isInsideFarm ? l10n.insideFarm : l10n.outsideFarm,
+                    style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                  ),
                 ),
               ],
             ),
@@ -714,7 +851,7 @@ class _MapScreenState extends State<MapScreen> {
     );
   }
 
-  Widget _buildNormalBottomBar() {
+  Widget _buildNormalBottomBar(AppLocalizations l10n, bool isHindi) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
@@ -733,11 +870,11 @@ class _MapScreenState extends State<MapScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  _activeFarm != null ? _activeFarm!.name : 'No Farm Saved',
+                  _activeFarm != null ? _activeFarm!.name : (isHindi ? 'कोई खेत नहीं चुना' : 'No Farm Saved'),
                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Color(0xFF27421D)),
                 ),
                 Text(
-                  '${_detections.length} geotagged scans',
+                  '${_filteredDetections.length} ${l10n.geotaggedScans}',
                   style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
                 ),
               ],
@@ -748,7 +885,7 @@ class _MapScreenState extends State<MapScreen> {
           if (_activeFarm != null) ...[
             IconButton.filledTonal(
               icon: const Icon(Icons.crop_free, size: 20),
-              tooltip: 'Fit Farm',
+              tooltip: isHindi ? 'खेत पर केंद्रित करें' : 'Fit Farm',
               onPressed: () => _fitCameraToFarm(_activeFarm!),
             ),
             const SizedBox(width: 8),
@@ -764,7 +901,7 @@ class _MapScreenState extends State<MapScreen> {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
             ),
             icon: Icon(_activeFarm == null ? Icons.add_location_alt : Icons.edit_location_alt, size: 18),
-            label: Text(_activeFarm == null ? 'Mark My Farm' : 'Edit Farm'),
+            label: Text(_activeFarm == null ? l10n.markMyFarm : l10n.editFarmBoundary),
           ),
         ],
       ),
@@ -774,6 +911,7 @@ class _MapScreenState extends State<MapScreen> {
   Widget _buildFarmMarkingHeader() {
     final area = GeometryService.calculateGeodesicPolygonArea(_markingPoints);
     final formattedArea = (area / 10000.0).toStringAsFixed(2);
+    final isHindi = LanguageService.instance.isHindi;
 
     return Container(
       padding: const EdgeInsets.all(12),
@@ -790,7 +928,9 @@ class _MapScreenState extends State<MapScreen> {
               const Icon(Icons.touch_app, color: Color(0xFFFFB74D), size: 18),
               const SizedBox(width: 8),
               Text(
-                'Points: ${_markingPoints.length} | Area: $formattedArea ha',
+                isHindi
+                    ? 'बिंदु: ${_markingPoints.length} | क्षेत्रफल: $formattedArea हेक्टेयर'
+                    : 'Points: ${_markingPoints.length} | Area: $formattedArea ha',
                 style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
               ),
             ],
@@ -807,7 +947,7 @@ class _MapScreenState extends State<MapScreen> {
     );
   }
 
-  Widget _buildFarmMarkingBottomBar() {
+  Widget _buildFarmMarkingBottomBar(AppLocalizations l10n) {
     final bool canSave = _markingPoints.length >= 3 && _markingValidationError == null;
 
     return Container(
@@ -824,14 +964,14 @@ class _MapScreenState extends State<MapScreen> {
           // Cancel
           TextButton(
             onPressed: _cancelMarkingFarm,
-            child: const Text('Cancel', style: TextStyle(color: Colors.black54)),
+            child: Text(l10n.cancel, style: const TextStyle(color: Colors.black54)),
           ),
           const Spacer(),
 
           // Undo Point
           IconButton.outlined(
             icon: const Icon(Icons.undo, size: 20),
-            tooltip: 'Undo Last Point',
+            tooltip: LanguageService.instance.isHindi ? 'पिछला बिंदु हटाएं' : 'Undo Last Point',
             onPressed: _markingPoints.isNotEmpty ? _undoLastMarkingPoint : null,
           ),
           const SizedBox(width: 8),
@@ -846,7 +986,7 @@ class _MapScreenState extends State<MapScreen> {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
             ),
             icon: const Icon(Icons.check, size: 18),
-            label: const Text('Save Boundary'),
+            label: Text(l10n.saveBoundary),
           ),
         ],
       ),

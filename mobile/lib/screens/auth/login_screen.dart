@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:app/l10n/app_localizations.dart';
 import '../../services/auth_service.dart';
 import '../../widgets/nature_background.dart';
 import 'forgot_password_screen.dart';
@@ -60,6 +61,8 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+
     return Scaffold(
       body: NatureBackground(
         child: SafeArea(
@@ -90,20 +93,20 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                     const SizedBox(height: 18),
-                    const Text(
-                      'Welcome to KrishiSathi',
+                    Text(
+                      l10n.loginTitle,
                       textAlign: TextAlign.center,
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 24,
                         fontWeight: FontWeight.bold,
                         color: Color(0xFF27421D),
                       ),
                     ),
                     const SizedBox(height: 6),
-                    const Text(
-                      'Sign in to access crop diagnosis and advisory',
+                    Text(
+                      l10n.loginSubtitle,
                       textAlign: TextAlign.center,
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 13.5,
                         color: Color(0xFF5A7250),
                       ),
@@ -145,8 +148,8 @@ class _LoginScreenState extends State<LoginScreen> {
                       keyboardType: TextInputType.emailAddress,
                       autocorrect: false,
                       decoration: InputDecoration(
-                        labelText: 'Email Address',
-                        hintText: 'farmer@example.com',
+                        labelText: l10n.emailLabel,
+                        hintText: l10n.emailHint,
                         prefixIcon: const Icon(Icons.email_outlined, color: Color(0xFF27421D)),
                         filled: true,
                         fillColor: const Color(0xFFFAFCF5),
@@ -165,11 +168,11 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                       validator: (val) {
                         if (val == null || val.trim().isEmpty) {
-                          return 'Please enter your email address.';
+                          return l10n.emailRequired;
                         }
                         final emailRegex = RegExp(r'^[^@]+@[^@]+\.[^@]+');
                         if (!emailRegex.hasMatch(val.trim())) {
-                          return 'Please enter a valid email format.';
+                          return l10n.emailInvalid;
                         }
                         return null;
                       },
@@ -181,7 +184,8 @@ class _LoginScreenState extends State<LoginScreen> {
                       controller: _passwordController,
                       obscureText: _obscurePassword,
                       decoration: InputDecoration(
-                        labelText: 'Password',
+                        labelText: l10n.passwordLabel,
+                        hintText: l10n.passwordHint,
                         prefixIcon: const Icon(Icons.lock_outline, color: Color(0xFF27421D)),
                         suffixIcon: IconButton(
                           icon: Icon(
@@ -211,7 +215,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                       validator: (val) {
                         if (val == null || val.isEmpty) {
-                          return 'Please enter your password.';
+                          return l10n.passwordRequired;
                         }
                         return null;
                       },
@@ -264,9 +268,9 @@ class _LoginScreenState extends State<LoginScreen> {
                                 color: Colors.white,
                               ),
                             )
-                          : const Text(
-                              'Sign In',
-                              style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                          : Text(
+                              l10n.signInButton,
+                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                             ),
                     ),
                     const SizedBox(height: 24),
@@ -275,9 +279,9 @@ class _LoginScreenState extends State<LoginScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Text(
-                          "Don't have an account? ",
-                          style: TextStyle(color: Color(0xFF5A7250), fontSize: 13.5),
+                        Text(
+                          '${l10n.dontHaveAccount} ',
+                          style: const TextStyle(color: Color(0xFF5A7250), fontSize: 13.5),
                         ),
                         GestureDetector(
                           onTap: _isLoading
@@ -290,9 +294,9 @@ class _LoginScreenState extends State<LoginScreen> {
                                     ),
                                   );
                                 },
-                          child: const Text(
-                            'Create Account',
-                            style: TextStyle(
+                          child: Text(
+                            l10n.registerButton,
+                            style: const TextStyle(
                               color: Color(0xFF27421D),
                               fontWeight: FontWeight.bold,
                               fontSize: 13.5,

@@ -1,3 +1,6 @@
+import '../l10n/agricultural_translations.dart';
+import '../services/language_service.dart';
+
 /// Weather data fetched from Open-Meteo API.
 class WeatherData {
   final double temperatureC;
@@ -86,6 +89,32 @@ class WeatherData {
       longitude: lon,
       fetchedAt: DateTime.now(),
     );
+  }
+
+  /// Localized disease risk label.
+  String get localizedDiseaseRisk => AgriculturalTranslations.getDiseaseRiskLabel(diseaseRiskLevel);
+
+  /// Localized weather description.
+  String get localizedDescription {
+    if (LanguageService.instance.isHindi) {
+      return _wmoDescriptionHindi(weatherCode);
+    }
+    return description;
+  }
+
+  static String _wmoDescriptionHindi(int code) {
+    if (code == 0) return 'साफ आसमान';
+    if (code <= 3) return 'आंशिक बादल';
+    if (code <= 19) return 'धुंध या कोहरा';
+    if (code <= 29) return 'हल्की बूंदाबांदी';
+    if (code <= 39) return 'धूल भरी हवा';
+    if (code <= 49) return 'कोहरा';
+    if (code <= 59) return 'बूंदाबांदी';
+    if (code <= 69) return 'वर्षा';
+    if (code <= 79) return 'बर्फबारी';
+    if (code <= 84) return 'तेज बौछारें';
+    if (code <= 94) return 'गरज के साथ बारिश';
+    return 'भारी आंधी-तूफान';
   }
 
   static String _wmoDescription(int code) {

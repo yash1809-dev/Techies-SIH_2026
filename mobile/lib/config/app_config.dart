@@ -1,4 +1,4 @@
-/// Standalone runtime configuration for Krishi AI on-device intelligence layer.
+/// Standalone runtime configuration for KisaanBandhu on-device intelligence layer.
 ///
 /// Zero development computer or local HTTP server dependencies.
 class AppConfig {

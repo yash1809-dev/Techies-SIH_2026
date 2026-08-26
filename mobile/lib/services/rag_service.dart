@@ -106,6 +106,52 @@ class RagService {
     }
   }
 
+  static final Map<String, String> _hindiToEnglishTerms = {
+    'कपास': 'cotton',
+    'सोयाबीन': 'soybean',
+    'टमाटर': 'tomato',
+    'गुलाबी सुंडी': 'pink bollworm',
+    'गुलाबी इल्ली': 'pink bollworm',
+    'सुंडी': 'bollworm caterpillar',
+    'सफेद मक्खी': 'whitefly',
+    'मक्खी': 'fly insect',
+    'जीवाणु झुलसा': 'bacterial blight',
+    'बैक्टीरियल ब्लाइट': 'bacterial blight',
+    'झुलसा': 'blight',
+    'रोग': 'disease',
+    'कीट': 'pest insect',
+    'कीटनाशक': 'pesticide insecticide',
+    'उर्वरक': 'fertilizer nutrients',
+    'खाद': 'manure organic fertilizer',
+    'रोकथाम': 'prevention control management',
+    'नियंत्रण': 'control management',
+    'उपचार': 'treatment cure',
+    'दवा': 'spray medicine treatment',
+    'छिड़काव': 'spray application',
+    'सिंचाई': 'irrigation water',
+    'मिट्टी': 'soil',
+    'मौसम': 'weather climate',
+    'पत्तियां': 'leaves foliage',
+    'पत्ती': 'leaf',
+    'स्वस्थ': 'healthy',
+    'निगरानी': 'monitoring inspection',
+    'नुकसान': 'damage crop loss',
+  };
+
+  /// Normalizes queries containing Hindi Devanagari terms to bridge with English RAG vectors.
+  static String normalizeQueryForEmbedding(String query) {
+    if (!RegExp(r'[\u0900-\u097F]').hasMatch(query)) {
+      return query;
+    }
+    String normalized = query;
+    for (final entry in _hindiToEnglishTerms.entries) {
+      if (normalized.contains(entry.key)) {
+        normalized += ' ${entry.value}';
+      }
+    }
+    return normalized;
+  }
+
   /// Retrieve the most semantically relevant agricultural chunks for [query].
   ///
   /// Completely offline, fast (<10ms).
@@ -119,15 +165,17 @@ class RagService {
       return [];
     }
 
+    final effectiveEmbeddingQuery = normalizeQueryForEmbedding(query);
+
     try {
       // 1. Embed query on-device
       List<double> queryVector;
       try {
-        queryVector = await _embeddingService.embedQuery(query);
+        queryVector = await _embeddingService.embedQuery(effectiveEmbeddingQuery);
       } catch (embErr) {
         debugPrint('[RagService] On-device TFLite embedding note: $embErr');
         // If TFLite interpreter fails on specific arch, fallback to keyword TF-IDF scoring
-        return _fallbackKeywordRetrieval(query, topK);
+        return _fallbackKeywordRetrieval(effectiveEmbeddingQuery, topK);
       }
 
       // 2. Compute cosine similarity against all 109 precomputed chunk embeddings

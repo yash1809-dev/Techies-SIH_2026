@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../models/prediction_result.dart';
+import '../../../services/language_service.dart';
 
 /// Interactive UI card displaying the V4 ML classification outcome, confidence level,
 /// margin, blur score, and full 7-class probability distribution.
@@ -25,6 +26,7 @@ class _PredictionCardState extends State<PredictionCard> {
   @override
   Widget build(BuildContext context) {
     final result = widget.result;
+    final isHindi = LanguageService.instance.isHindi;
 
     return Card(
       color: const Color(0xFFFAFCF5),
@@ -40,38 +42,43 @@ class _PredictionCardState extends State<PredictionCard> {
           children: [
             // Header: Title & Latency / Metrics
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFE5ECCF),
-                        borderRadius: BorderRadius.circular(10),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE5ECCF),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.eco_outlined,
+                          color: Color(0xFF27421D),
+                          size: 20,
+                        ),
                       ),
-                      child: const Icon(
-                        Icons.eco_outlined,
-                        color: Color(0xFF27421D),
-                        size: 22,
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          isHindi ? 'एआई फसल निदान (V4)' : 'AI Crop Diagnostics (V4)',
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF27421D),
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    const Text(
-                      'AI Crop Diagnostics (V4)',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFF27421D),
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
+                const SizedBox(width: 6),
                 if (widget.isInferring)
-                  const Row(
+                  Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      SizedBox(
+                      const SizedBox(
                         width: 14,
                         height: 14,
                         child: CircularProgressIndicator(
@@ -79,10 +86,10 @@ class _PredictionCardState extends State<PredictionCard> {
                           color: Color(0xFF27421D),
                         ),
                       ),
-                      SizedBox(width: 6),
+                      const SizedBox(width: 6),
                       Text(
-                        'Analyzing...',
-                        style: TextStyle(
+                        isHindi ? 'जाँच हो रही है...' : 'Analyzing...',
+                        style: const TextStyle(
                           fontSize: 12,
                           color: Color(0xFF5A7250),
                           fontWeight: FontWeight.w500,
@@ -113,16 +120,16 @@ class _PredictionCardState extends State<PredictionCard> {
 
             // Main State Display
             if (result == null)
-              _buildEmptyState()
+              _buildEmptyState(isHindi)
             else
-              _buildResultContent(result),
+              _buildResultContent(result, isHindi),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildEmptyState() {
+  Widget _buildEmptyState(bool isHindi) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
@@ -130,14 +137,16 @@ class _PredictionCardState extends State<PredictionCard> {
         color: const Color(0xFFEAF1DB),
         borderRadius: BorderRadius.circular(14),
       ),
-      child: const Row(
+      child: Row(
         children: [
-          Icon(Icons.camera_alt_outlined, color: Color(0xFF38572A), size: 20),
-          SizedBox(width: 10),
+          const Icon(Icons.camera_alt_outlined, color: Color(0xFF38572A), size: 20),
+          const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Point camera at a Soybean or Cotton leaf, or tap "Capture" to scan.',
-              style: TextStyle(
+              isHindi
+                  ? 'कैमरे को सोयाबीन या कपास की पत्तियों पर रखें, या जाँच के लिए "तस्वीर लें" पर टैप करें।'
+                  : 'Point camera at a Soybean or Cotton leaf, or tap "Capture" to scan.',
+              style: const TextStyle(
                 color: Color(0xFF38572A),
                 fontSize: 13.5,
                 fontWeight: FontWeight.w500,
@@ -149,7 +158,7 @@ class _PredictionCardState extends State<PredictionCard> {
     );
   }
 
-  Widget _buildResultContent(PredictionResult result) {
+  Widget _buildResultContent(PredictionResult result, bool isHindi) {
     final statusColor = result.statusColor;
 
     return Column(
@@ -240,7 +249,7 @@ class _PredictionCardState extends State<PredictionCard> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          _getRejectionExplanation(result),
+                          _getRejectionExplanation(result, isHindi),
                           style: TextStyle(
                             fontSize: 12,
                             color: statusColor.withValues(alpha: 0.9),
@@ -269,19 +278,19 @@ class _PredictionCardState extends State<PredictionCard> {
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
               _buildMetricChip(
-                'Confidence',
+                isHindi ? 'विश्वास स्तर' : 'Confidence',
                 result.confidencePercentage,
                 result.isConfident ? const Color(0xFF27421D) : Colors.orange,
               ),
               Container(width: 1, height: 24, color: const Color(0xFFD2DEC0)),
               _buildMetricChip(
-                'Margin',
+                isHindi ? 'अंतर' : 'Margin',
                 result.marginPercentage,
                 !result.isAmbiguous ? const Color(0xFF27421D) : Colors.orange,
               ),
               Container(width: 1, height: 24, color: const Color(0xFFD2DEC0)),
               _buildMetricChip(
-                'Image Clarity',
+                isHindi ? 'स्पष्टता' : 'Image Clarity',
                 result.blurScore > 0 ? result.blurScore.toStringAsFixed(0) : 'N/A',
                 !result.isBlurry ? const Color(0xFF27421D) : Colors.deepOrange,
               ),
@@ -295,28 +304,34 @@ class _PredictionCardState extends State<PredictionCard> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'Thresholds: Conf ${(result.confidenceThreshold * 100).toInt()}% • Margin ${(result.marginThreshold * 100).toInt()}%',
-              style: const TextStyle(
-                fontSize: 11.5,
-                color: Color(0xFF5A7250),
-                fontWeight: FontWeight.w500,
+            Expanded(
+              child: Text(
+                isHindi
+                    ? 'सीमाएँ: विश्वास ${(result.confidenceThreshold * 100).toInt()}% • अंतर ${(result.marginThreshold * 100).toInt()}%'
+                    : 'Thresholds: Conf ${(result.confidenceThreshold * 100).toInt()}% • Margin ${(result.marginThreshold * 100).toInt()}%',
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: Color(0xFF5A7250),
+                  fontWeight: FontWeight.w500,
+                ),
+                overflow: TextOverflow.ellipsis,
               ),
             ),
+            const SizedBox(width: 6),
             if (widget.onAdjustThreshold != null)
               InkWell(
                 onTap: widget.onAdjustThreshold,
                 borderRadius: BorderRadius.circular(12),
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.tune, size: 14, color: Color(0xFF27421D)),
-                      SizedBox(width: 4),
+                      const Icon(Icons.tune, size: 14, color: Color(0xFF27421D)),
+                      const SizedBox(width: 4),
                       Text(
-                        'Tune',
-                        style: TextStyle(
+                        isHindi ? 'बदलें' : 'Tune',
+                        style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.bold,
                           color: Color(0xFF27421D),
@@ -346,8 +361,8 @@ class _PredictionCardState extends State<PredictionCard> {
               children: [
                 Text(
                   _showAllProbabilities
-                      ? 'Hide 7-Class Breakdown'
-                      : 'View Full 7-Class Breakdown',
+                      ? (isHindi ? 'विवरण छिपाएं' : 'Hide 7-Class Breakdown')
+                      : (isHindi ? 'सभी 7 श्रेणियों का विवरण देखें' : 'View Full 7-Class Breakdown'),
                   style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.bold,
@@ -379,7 +394,7 @@ class _PredictionCardState extends State<PredictionCard> {
               children: result.allProbabilities.entries.map((entry) {
                 final isTop = entry.key == result.predictedClass;
                 final probPercent = (entry.value * 100).toStringAsFixed(1);
-                final formattedName = _formatClassName(entry.key);
+                final formattedName = _formatClassName(entry.key, isHindi);
 
                 return Container(
                   padding: const EdgeInsets.symmetric(
@@ -422,8 +437,8 @@ class _PredictionCardState extends State<PredictionCard> {
                           fontFamily: 'monospace',
                           fontWeight: isTop ? FontWeight.bold : FontWeight.w500,
                           color: isTop
-                              ? const Color(0xFF27421D)
-                              : Colors.black54,
+                                ? const Color(0xFF27421D)
+                                : Colors.black54,
                         ),
                       ),
                     ],
@@ -458,37 +473,45 @@ class _PredictionCardState extends State<PredictionCard> {
     );
   }
 
-  String _getRejectionExplanation(PredictionResult result) {
+  String _getRejectionExplanation(PredictionResult result, bool isHindi) {
     switch (result.state) {
       case InferenceState.imageUnclear:
-        return 'Clarity score (${result.blurScore.toStringAsFixed(1)}) is below blur threshold (${result.blurThreshold.toInt()}).';
+        return isHindi
+            ? 'स्पष्टता स्कोर (${result.blurScore.toStringAsFixed(1)}) आवश्यक सीमा (${result.blurThreshold.toInt()}) से कम है।'
+            : 'Clarity score (${result.blurScore.toStringAsFixed(1)}) is below blur threshold (${result.blurThreshold.toInt()}).';
       case InferenceState.uncertainLowConfidence:
-        return 'Confidence (${result.confidencePercentage}) is below threshold (${(result.confidenceThreshold * 100).toInt()}%).';
+        return isHindi
+            ? 'विश्वास स्तर (${result.confidencePercentage}) न्यूनतम सीमा (${(result.confidenceThreshold * 100).toInt()}%) से कम है।'
+            : 'Confidence (${result.confidencePercentage}) is below threshold (${(result.confidenceThreshold * 100).toInt()}%).';
       case InferenceState.uncertainAmbiguousMargin:
-        return 'Top 2 classes are too close (Margin ${result.marginPercentage} < ${(result.marginThreshold * 100).toInt()}%).';
+        return isHindi
+            ? 'शीर्ष 2 श्रेणियों में अंतर बहुत कम है (अंतर ${result.marginPercentage} < ${(result.marginThreshold * 100).toInt()}%).'
+            : 'Top 2 classes are too close (Margin ${result.marginPercentage} < ${(result.marginThreshold * 100).toInt()}%).';
       case InferenceState.negativeUnsupported:
-        return 'Model classified image into the negative/unsupported dataset.';
+        return isHindi
+            ? 'मॉडल ने इस तस्वीर को असमर्थित / गैर-लक्षित श्रेणी में पहचाना है।'
+            : 'Model classified image into the negative/unsupported dataset.';
       case InferenceState.validTarget:
         return '';
     }
   }
 
-  String _formatClassName(String raw) {
+  String _formatClassName(String raw, bool isHindi) {
     switch (raw) {
       case 'soybean_healthy':
-        return 'Soybean • Healthy';
+        return isHindi ? 'सोयाबीन • स्वस्थ' : 'Soybean • Healthy';
       case 'soybean_bacterial_blight':
-        return 'Soybean • Bacterial Blight';
+        return isHindi ? 'सोयाबीन • जीवाणु झुलसा रोग' : 'Soybean • Bacterial Blight';
       case 'soybean_whitefly':
-        return 'Soybean • Whitefly';
+        return isHindi ? 'सोयाबीन • सफेद मक्खी' : 'Soybean • Whitefly';
       case 'cotton_healthy':
-        return 'Cotton • Healthy';
+        return isHindi ? 'कपास • स्वस्थ' : 'Cotton • Healthy';
       case 'cotton_bacterial_blight':
-        return 'Cotton • Bacterial Blight';
+        return isHindi ? 'कपास • जीवाणु झुलसा रोग' : 'Cotton • Bacterial Blight';
       case 'cotton_pink_bollworm':
-        return 'Cotton • Pink Bollworm';
+        return isHindi ? 'कपास • गुलाबी सुंडी' : 'Cotton • Pink Bollworm';
       case 'negative':
-        return 'Negative (Unsupported)';
+        return isHindi ? 'असमर्थित / गैर-लक्षित पौधा' : 'Negative (Unsupported)';
       default:
         return raw;
     }

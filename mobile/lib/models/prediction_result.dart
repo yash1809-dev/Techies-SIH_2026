@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../l10n/agricultural_translations.dart';
 
 /// Rejection / classification state of the V4 agriculture ML model.
 enum InferenceState {
@@ -104,35 +105,32 @@ class PredictionResult {
   /// Formatted margin percentage string (e.g. "12.4%").
   String get marginPercentage => '${(margin * 100).toStringAsFixed(1)}%';
 
-  /// Clean display title for UI.
+  /// Clean display title for UI (dynamically localized for active language).
   String get displayTitle {
-    switch (state) {
-      case InferenceState.imageUnclear:
-        return 'Image Unclear';
-      case InferenceState.uncertainLowConfidence:
-      case InferenceState.uncertainAmbiguousMargin:
-        return 'Uncertain Detection';
-      case InferenceState.negativeUnsupported:
-        return 'Unsupported / Negative';
-      case InferenceState.validTarget:
-        return '$crop • $condition';
-    }
+    return AgriculturalTranslations.getDisplayTitle(
+      crop: crop,
+      condition: condition,
+      isValid: isValid,
+      isBlurry: isBlurry,
+      isNegative: state == InferenceState.negativeUnsupported,
+      isAmbiguous: isAmbiguous,
+      isUncertain: state == InferenceState.uncertainLowConfidence,
+    );
   }
 
-  /// Clean display subtitle with status and actionable guidance.
+  /// Clean display subtitle with status and actionable guidance (dynamically localized).
   String get displaySubtitle {
-    switch (state) {
-      case InferenceState.imageUnclear:
-        return 'Image unclear — please focus the camera.';
-      case InferenceState.uncertainLowConfidence:
-        return 'Low confidence ($confidencePercentage < ${(confidenceThreshold * 100).toInt()}%). Hold camera steady.';
-      case InferenceState.uncertainAmbiguousMargin:
-        return 'Ambiguous prediction (margin $marginPercentage < ${(marginThreshold * 100).toInt()}%).';
-      case InferenceState.negativeUnsupported:
-        return 'Unsupported crop / plant — Non-target subject.';
-      case InferenceState.validTarget:
-        return 'Confidence: $confidencePercentage (Margin: $marginPercentage)';
-    }
+    return AgriculturalTranslations.getDisplaySubtitle(
+      isValid: isValid,
+      isBlurry: isBlurry,
+      isNegative: state == InferenceState.negativeUnsupported,
+      isAmbiguous: isAmbiguous,
+      isUncertain: state == InferenceState.uncertainLowConfidence,
+      confidencePercentage: confidencePercentage,
+      marginPercentage: marginPercentage,
+      confidenceThreshold: confidenceThreshold,
+      marginThreshold: marginThreshold,
+    );
   }
 
   /// Visual theme color for status badges.

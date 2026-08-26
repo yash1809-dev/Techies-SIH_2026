@@ -82,16 +82,18 @@ class LlmService {
     InferenceModelSession? session;
 
     try {
+      debugPrint('[FP_GEMMA] SESSION START');
       session = await _model!.createSession();
-      debugPrint('[GEMMA] session created');
+      debugPrint('[FP_GEMMA] GENERATION START');
 
       await session.addQueryChunk(Message.text(text: prompt, isUser: true));
-      final response = await session.getResponse();
+      final response = await session.getResponse().timeout(AppConfig.llmTimeout);
 
       stopwatch.stop();
       _status = LlmStatus.ready;
 
       final text = response.trim();
+      debugPrint('[FP_GEMMA] GENERATION COMPLETE\n  chars=${text.length}');
       if (text.isNotEmpty) {
         debugPrint('[GEMMA] generation completed: ${text.length} chars in ${stopwatch.elapsedMilliseconds}ms');
         return text;
@@ -99,7 +101,7 @@ class LlmService {
       return null;
     } catch (e, stack) {
       stopwatch.stop();
-      debugPrint('[GEMMA] inference error: $e\n$stack');
+      debugPrint('[FP_GEMMA] ERROR: $e\n$stack');
       _status = LlmStatus.ready;
       return null;
     } finally {

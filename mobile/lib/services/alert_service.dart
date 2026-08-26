@@ -11,6 +11,7 @@ import 'location_service.dart';
 import 'notification_service.dart';
 import 'rag_service.dart';
 import 'weather_service.dart';
+import 'language_service.dart';
 
 /// Background agricultural alert system.
 ///
@@ -135,28 +136,34 @@ class AlertService {
   }
 
   String _alertTitle(String alertType) {
+    final isHindi = LanguageService.instance.isHindi;
     switch (alertType) {
       case 'extreme_heat':
-        return '🌡️ Extreme Heat Alert';
+        return isHindi ? '🌡️ भीषण गर्मी की चेतावनी' : '🌡️ Extreme Heat Alert';
       case 'heavy_rain':
-        return '🌧️ Heavy Rain — Disease Risk';
+        return isHindi ? '🌧️ भारी वर्षा — रोग का जोखिम' : '🌧️ Heavy Rain — Disease Risk';
       case 'disease_risk':
-        return '⚠️ High Disease Risk Conditions';
+        return isHindi ? '⚠️ फसल रोग का उच्च जोखिम' : '⚠️ High Disease Risk Conditions';
       default:
-        return '🌾 Agricultural Weather Alert';
+        return isHindi ? '🌾 कृषि मौसम चेतावनी' : '🌾 Agricultural Weather Alert';
     }
   }
 
   Future<String> _generateAlertMessage(WeatherData weather, List<RagChunk> chunks) async {
+    final isHindi = LanguageService.instance.isHindi;
     // Build a short prompt for the alert message
     final ragContext = chunks.map((c) {
       final preview = c.text.length > 300 ? c.text.substring(0, 300) : c.text;
       return '[${c.section}]\n$preview';
     }).join('\n\n');
 
+    final langDirective = isHindi
+        ? 'उत्तर केवल हिंदी में दें। देवनागरी लिपि का प्रयोग करें। हिंग्लिश का प्रयोग न करें। किसानों के लिए 2-3 वाक्यों में सरल और स्पष्ट चेतावनी लिखें।'
+        : 'Write a concise, practical agricultural alert message (2-3 sentences) in clear English.';
+
     final prompt = '<start_of_turn>system\n'
-        'You are Krishi AI. Write a concise, practical agricultural alert message (2-3 sentences) '
-        'for a farmer. Be specific about what weather condition exists and what the farmer should watch out for. '
+        'You are KisaanBandhu. $langDirective '
+        'Be specific about what weather condition exists and what the farmer should watch out for. '
         'Do not invent pesticide names or doses.\n<end_of_turn>\n'
         '<start_of_turn>user\n'
         'Weather: ${weather.toContextString()}\n'
@@ -176,19 +183,25 @@ class AlertService {
   }
 
   String _buildFallbackAlertMessage(WeatherData weather) {
+    final isHindi = LanguageService.instance.isHindi;
     if (weather.temperatureC >= 40) {
-      return 'Extreme heat (${weather.temperatureC.toStringAsFixed(0)}°C) detected. '
-          'Monitor your crops for heat stress: wilting, leaf scorch, or premature fruit drop. '
-          'Irrigate early morning or evening and avoid mid-day field operations.';
+      return isHindi
+          ? 'भीषण तापमान (${weather.temperatureC.toStringAsFixed(0)}°C) दर्ज किया गया है। फसलों में नमी बनाए रखने के लिए सुबह या शाम हल्की सिंचाई करें।'
+          : 'Extreme heat (${weather.temperatureC.toStringAsFixed(0)}°C) detected. Ensure adequate irrigation and protect sensitive crops.';
     }
     if (weather.precipitation >= 10) {
-      return 'Heavy rainfall (${weather.precipitation.toStringAsFixed(0)} mm) detected. '
-          'Wet conditions increase the risk of bacterial and fungal diseases in soybean and cotton. '
-          'Inspect your fields for early disease symptoms in the next 2-3 days.';
+      return isHindi
+          ? 'भारी वर्षा (${weather.precipitation.toStringAsFixed(0)} मिमी) के कारण खेत में जलभराव न होने दें और फफूंद जनित रोगों की निगरानी करें।'
+          : 'Heavy rainfall (${weather.precipitation.toStringAsFixed(0)} mm) recorded. Ensure proper field drainage and monitor for fungal infections.';
     }
-    return 'High humidity (${weather.humidity.toStringAsFixed(0)}%) and warm temperature '
-        '(${weather.temperatureC.toStringAsFixed(0)}°C) create conditions favourable for crop diseases. '
-        'Inspect leaves for spots, lesions, or unusual discolouration.';
+    if (weather.humidity >= 80) {
+      return isHindi
+          ? 'उच्च आर्द्रता (${weather.humidity.toStringAsFixed(0)}%) और अनुकूल तापमान के कारण कीट व रोगों का जोखिम बढ़ गया है। नियमित निगरानी रखें।'
+          : 'High humidity (${weather.humidity.toStringAsFixed(0)}%) creates favorable conditions for fungal and bacterial disease spread. Monitor fields closely.';
+    }
+    return isHindi
+        ? 'वर्तमान मौसम की स्थिति सामान्य है। फसल की नियमित निगरानी जारी रखें।'
+        : 'Current conditions are within normal ranges. Continue regular field monitoring.';
   }
 
   Future<String> _saveAlert({

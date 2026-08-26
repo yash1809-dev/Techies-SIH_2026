@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:app/l10n/app_localizations.dart';
 import '../../services/auth_service.dart';
 import '../../widgets/nature_background.dart';
 
@@ -43,8 +44,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
     try {
       debugPrint('[AUTH] handleRegister initiated');
       await _authService.registerWithEmailAndPassword(
-        name: _nameController.text,
-        email: _emailController.text,
+        name: _nameController.text.trim(),
+        email: _emailController.text.trim(),
         password: _passwordController.text,
       );
 
@@ -70,6 +71,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.transparent,
@@ -91,20 +94,20 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Text(
-                      'Create Account',
+                    Text(
+                      l10n.createAccountTitle,
                       textAlign: TextAlign.center,
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 24,
                         fontWeight: FontWeight.bold,
                         color: Color(0xFF27421D),
                       ),
                     ),
                     const SizedBox(height: 6),
-                    const Text(
-                      'Join KrishiSathi for smart farm management',
+                    Text(
+                      l10n.createAccountSubtitle,
                       textAlign: TextAlign.center,
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 13.5,
                         color: Color(0xFF5A7250),
                       ),
@@ -145,8 +148,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       controller: _nameController,
                       textCapitalization: TextCapitalization.words,
                       decoration: InputDecoration(
-                        labelText: 'Full Name',
-                        hintText: 'e.g. Ramesh Kumar',
+                        labelText: l10n.fullNameLabel,
+                        hintText: l10n.fullNameHint,
                         prefixIcon: const Icon(Icons.person_outline, color: Color(0xFF27421D)),
                         filled: true,
                         fillColor: const Color(0xFFFAFCF5),
@@ -165,10 +168,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       ),
                       validator: (val) {
                         if (val == null || val.trim().isEmpty) {
-                          return 'Full Name is required.';
-                        }
-                        if (val.trim().length < 2) {
-                          return 'Please enter a valid full name.';
+                          return l10n.fullNameRequired;
                         }
                         return null;
                       },
@@ -181,8 +181,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       keyboardType: TextInputType.emailAddress,
                       autocorrect: false,
                       decoration: InputDecoration(
-                        labelText: 'Email Address',
-                        hintText: 'farmer@example.com',
+                        labelText: l10n.emailLabel,
+                        hintText: l10n.emailHint,
                         prefixIcon: const Icon(Icons.email_outlined, color: Color(0xFF27421D)),
                         filled: true,
                         fillColor: const Color(0xFFFAFCF5),
@@ -201,11 +201,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       ),
                       validator: (val) {
                         if (val == null || val.trim().isEmpty) {
-                          return 'Email address is required.';
+                          return l10n.emailRequired;
                         }
                         final emailRegex = RegExp(r'^[^@]+@[^@]+\.[^@]+');
                         if (!emailRegex.hasMatch(val.trim())) {
-                          return 'Please enter a valid email address.';
+                          return l10n.emailInvalid;
                         }
                         return null;
                       },
@@ -217,8 +217,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       controller: _passwordController,
                       obscureText: _obscurePassword,
                       decoration: InputDecoration(
-                        labelText: 'Password',
-                        hintText: 'Minimum 8 characters',
+                        labelText: l10n.passwordLabel,
+                        hintText: l10n.passwordHint,
                         prefixIcon: const Icon(Icons.lock_outline, color: Color(0xFF27421D)),
                         suffixIcon: IconButton(
                           icon: Icon(
@@ -248,10 +248,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       ),
                       validator: (val) {
                         if (val == null || val.isEmpty) {
-                          return 'Password is required.';
+                          return l10n.passwordRequired;
                         }
-                        if (val.length < 8) {
-                          return 'Password must be at least 8 characters.';
+                        if (val.length < 6) {
+                          return l10n.passwordLength;
                         }
                         return null;
                       },
@@ -263,8 +263,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       controller: _confirmPasswordController,
                       obscureText: _obscureConfirmPassword,
                       decoration: InputDecoration(
-                        labelText: 'Confirm Password',
-                        hintText: 'Re-enter your password',
+                        labelText: l10n.confirmPasswordLabel,
+                        hintText: l10n.confirmPasswordHint,
                         prefixIcon: const Icon(Icons.lock_outline, color: Color(0xFF27421D)),
                         suffixIcon: IconButton(
                           icon: Icon(
@@ -294,10 +294,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       ),
                       validator: (val) {
                         if (val == null || val.isEmpty) {
-                          return 'Please confirm your password.';
+                          return l10n.confirmPasswordRequired;
                         }
                         if (val != _passwordController.text) {
-                          return 'Passwords do not match.';
+                          return l10n.passwordsDoNotMatch;
                         }
                         return null;
                       },
@@ -324,9 +324,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                 color: Colors.white,
                               ),
                             )
-                          : const Text(
-                              'Create Account',
-                              style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                          : Text(
+                              l10n.registerButton,
+                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                             ),
                     ),
                     const SizedBox(height: 20),
@@ -335,15 +335,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Text(
-                          'Already have an account? ',
-                          style: TextStyle(color: Color(0xFF5A7250), fontSize: 13.5),
+                        Text(
+                          '${l10n.alreadyHaveAccount} ',
+                          style: const TextStyle(color: Color(0xFF5A7250), fontSize: 13.5),
                         ),
                         GestureDetector(
                           onTap: () => Navigator.pop(context),
-                          child: const Text(
-                            'Sign In',
-                            style: TextStyle(
+                          child: Text(
+                            l10n.signInButton,
+                            style: const TextStyle(
                               color: Color(0xFF27421D),
                               fontWeight: FontWeight.bold,
                               fontSize: 13.5,

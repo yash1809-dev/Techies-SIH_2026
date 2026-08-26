@@ -1,21 +1,33 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:app/l10n/app_localizations.dart';
 import 'package:app/screens/main_navigation_screen.dart';
 import 'package:app/screens/auth/login_screen.dart';
 import 'package:app/screens/auth/register_screen.dart';
 import 'package:app/app/theme/app_theme.dart';
+
+Widget _wrapWithLocalization(Widget child) {
+  return MaterialApp(
+    theme: AppTheme.lightTheme,
+    localizationsDelegates: const [
+      AppLocalizations.delegate,
+      GlobalMaterialLocalizations.delegate,
+      GlobalWidgetsLocalizations.delegate,
+      GlobalCupertinoLocalizations.delegate,
+    ],
+    supportedLocales: AppLocalizations.supportedLocales,
+    locale: const Locale('en'),
+    home: child,
+  );
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('MainNavigationScreen renders with 4-item bottom navigation and interacts with Assistant',
       (WidgetTester tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.lightTheme,
-        home: const MainNavigationScreen(),
-      ),
-    );
+    await tester.pumpWidget(_wrapWithLocalization(const MainNavigationScreen()));
 
     // 1. Initial screen should show bottom navigation with all 4 destinations
     expect(find.text('Scan'), findsWidgets);
@@ -35,7 +47,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('Agricultural Assistant'), findsOneWidget);
-    expect(find.text('Krishi AI Assistant'), findsOneWidget);
+    expect(find.text('KisaanBandhu Assistant'), findsOneWidget);
 
     // 5. Navigate to Profile screen
     await tester.tap(find.byIcon(Icons.person_outline));
@@ -48,19 +60,14 @@ void main() {
     await tester.tap(find.byIcon(Icons.smart_toy_outlined));
     await tester.pump();
 
-    expect(find.text('What is this disease?'), findsOneWidget);
+    expect(find.text('How to control pink bollworm?'), findsOneWidget);
   });
 
   testWidgets('LoginScreen renders email and password fields with validations',
       (WidgetTester tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.lightTheme,
-        home: const LoginScreen(),
-      ),
-    );
+    await tester.pumpWidget(_wrapWithLocalization(const LoginScreen()));
 
-    expect(find.text('Welcome to KrishiSathi'), findsOneWidget);
+    expect(find.text('Welcome to KisaanBandhu'), findsOneWidget);
     expect(find.text('Email Address'), findsOneWidget);
     expect(find.text('Password'), findsOneWidget);
     expect(find.text('Sign In'), findsOneWidget);
@@ -76,12 +83,7 @@ void main() {
 
   testWidgets('RegisterScreen validates name, email, and password matching',
       (WidgetTester tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.lightTheme,
-        home: const RegisterScreen(),
-      ),
-    );
+    await tester.pumpWidget(_wrapWithLocalization(const RegisterScreen()));
 
     expect(find.text('Create Account'), findsWidgets);
     expect(find.text('Full Name'), findsOneWidget);
@@ -93,7 +95,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('Full Name is required.'), findsOneWidget);
-    expect(find.text('Email address is required.'), findsOneWidget);
-    expect(find.text('Password is required.'), findsOneWidget);
+    expect(find.text('Please enter your email address.'), findsOneWidget);
+    expect(find.text('Please enter your password.'), findsOneWidget);
   });
 }

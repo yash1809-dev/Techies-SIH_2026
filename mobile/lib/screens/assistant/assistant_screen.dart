@@ -1,8 +1,10 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:app/l10n/app_localizations.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../services/assistant_service.dart';
+import '../../services/language_service.dart';
 import '../../services/llm_service.dart';
 import '../../services/llm_provisioning_service.dart';
 import '../../services/ml_inference_service.dart';
@@ -257,12 +259,14 @@ class _AssistantScreenState extends State<AssistantScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
-        title: const Text(
-          'Krishi AI Assistant',
-          style: TextStyle(
+        title: Text(
+          l10n.assistantHeader,
+          style: const TextStyle(
             color: Color(0xFF27421D),
             fontWeight: FontWeight.bold,
             fontSize: 20,
@@ -275,7 +279,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
               padding: const EdgeInsets.only(right: 16.0),
               child: IconButton(
                 icon: const Icon(Icons.delete_outline, color: Color(0xFF27421D)),
-                tooltip: 'Clear conversation',
+                tooltip: LanguageService.instance.isHindi ? 'बातचीत हटाएं' : 'Clear conversation',
                 onPressed: _clearChat,
               ),
             ),
@@ -498,6 +502,8 @@ class _AssistantScreenState extends State<AssistantScreen> {
   // ── Empty state ────────────────────────────────────────────────────────────
 
   Widget _buildEmptyState() {
+    final l10n = AppLocalizations.of(context)!;
+
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
@@ -516,19 +522,19 @@ class _AssistantScreenState extends State<AssistantScreen> {
               ),
             ),
             const SizedBox(height: 20),
-            const Text(
-              'Agricultural Assistant',
-              style: TextStyle(
+            Text(
+              l10n.assistantTitle,
+              style: const TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.bold,
                 color: Color(0xFF27421D),
               ),
             ),
             const SizedBox(height: 8),
-            const Text(
-              'Ask about your crop, attach a photo,\nor ask about your farm detections.',
+            Text(
+              l10n.assistantWelcome,
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, color: Color(0xFF5A7250)),
+              style: const TextStyle(fontSize: 14, color: Color(0xFF5A7250)),
             ),
             const SizedBox(height: 28),
             Wrap(
@@ -536,10 +542,10 @@ class _AssistantScreenState extends State<AssistantScreen> {
               runSpacing: 10,
               alignment: WrapAlignment.center,
               children: [
-                _suggestionChip(Icons.help_outline, 'What is this disease?'),
-                _suggestionChip(Icons.eco_outlined, 'Soybean crop advice'),
-                _suggestionChip(Icons.camera_alt_outlined, 'Analyse my crop photo'),
-                _suggestionChip(Icons.cloud_outlined, 'Will today\'s weather affect my crop?'),
+                _suggestionChip(Icons.help_outline, l10n.quickPrompt1),
+                _suggestionChip(Icons.eco_outlined, l10n.quickPrompt2),
+                _suggestionChip(Icons.camera_alt_outlined, l10n.quickPrompt3),
+                _suggestionChip(Icons.cloud_outlined, l10n.quickPrompt4),
               ],
             ),
           ],
@@ -874,6 +880,8 @@ class _AssistantScreenState extends State<AssistantScreen> {
   // ── Input bar ─────────────────────────────────────────────────────────────
 
   Widget _buildInputBar() {
+    final l10n = AppLocalizations.of(context)!;
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       color: Colors.transparent,
@@ -898,10 +906,10 @@ class _AssistantScreenState extends State<AssistantScreen> {
                 minLines: 1,
                 maxLines: 4,
                 style: const TextStyle(color: Color(0xFF27421D), fontSize: 15),
-                decoration: const InputDecoration(
-                  hintText: 'Ask about your crop…',
-                  hintStyle: TextStyle(color: Color(0xFF7C946D), fontSize: 14),
-                  contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                decoration: InputDecoration(
+                  hintText: l10n.askQuestionHint,
+                  hintStyle: const TextStyle(color: Color(0xFF7C946D), fontSize: 14),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                   border: InputBorder.none,
                 ),
                 onSubmitted: (_) => _handleSubmitted(),

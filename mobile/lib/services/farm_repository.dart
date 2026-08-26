@@ -46,6 +46,19 @@ class FarmRepository {
     }
   }
 
+  /// Fetches all farms belonging to the user.
+  Future<List<FarmModel>> getUserFarms(String uid) async {
+    try {
+      final snap = await _farmsCollection(uid).get();
+      return snap.docs
+          .map((doc) => FarmModel.fromMap(doc.data(), doc.id))
+          .toList();
+    } catch (e) {
+      debugPrint('[FarmRepository] getUserFarms error: $e');
+      return [];
+    }
+  }
+
   /// Fetches a single farm by ID.
   Future<FarmModel?> getFarm(String uid, String farmId) async {
     try {

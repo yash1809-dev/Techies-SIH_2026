@@ -16,7 +16,7 @@ class NotificationService {
 
   static const _channelId = 'krishi_alerts';
   static const _channelName = 'Agricultural Alerts';
-  static const _channelDesc = 'Weather and disease risk alerts from Krishi AI';
+  static const _channelDesc = 'Weather and disease risk alerts from KisaanBandhu';
 
   Future<void> initialize() async {
     if (_initialized) return;
