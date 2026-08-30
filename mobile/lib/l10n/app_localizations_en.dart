@@ -27,6 +27,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get navMap => 'Map';
 
   @override
+  String get navHelpDesk => 'Help Desk';
+
+  @override
   String get navAssistant => 'Assistant';
 
   @override
@@ -465,4 +468,84 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get notificationChannelDesc =>
       'Weather and disease risk alerts from KisaanBandhu';
+
+  @override
+  String get helpDeskTitle => 'Help Desk';
+
+  @override
+  String get helpDeskSubtitle => 'Find agricultural support near you';
+
+  @override
+  String get helpDeskLocating => 'Acquiring your location...';
+
+  @override
+  String helpDeskSearchingNear(Object location) {
+    return 'Searching near $location';
+  }
+
+  @override
+  String get helpDeskSearchingCurrent => 'Searching near your current location';
+
+  @override
+  String get helpDeskSearching => 'Finding agricultural support near you...';
+
+  @override
+  String get helpDeskNoResults => 'No agricultural support found nearby.';
+
+  @override
+  String helpDeskSearchWider(Object radius) {
+    return 'Search Wider Area ($radius km)';
+  }
+
+  @override
+  String get helpDeskSearchAgain => 'Search Again';
+
+  @override
+  String get helpDeskPermissionDenied =>
+      'Location permission is required to find agricultural support near you.';
+
+  @override
+  String get helpDeskPermissionPermDenied =>
+      'Location permission is permanently disabled. Please enable it in Settings.';
+
+  @override
+  String get helpDeskLocationDisabled =>
+      'Location services are turned off. Please enable location to find nearby agricultural support.';
+
+  @override
+  String get helpDeskOfflineError =>
+      'Unable to load nearby agricultural services. Please check your internet connection and try again.';
+
+  @override
+  String get helpDeskTryAgain => 'Try Again';
+
+  @override
+  String get helpDeskOpenSettings => 'Open Settings';
+
+  @override
+  String get categoryAll => 'All';
+
+  @override
+  String get categoryLabs => 'Labs';
+
+  @override
+  String get categoryExperts => 'Experts & KVK';
+
+  @override
+  String get categoryResearch => 'Research';
+
+  @override
+  String get categoryGovernment => 'Government';
+
+  @override
+  String get categoryDiseaseHelp => 'Disease Help';
+
+  @override
+  String get actionCall => 'Call';
+
+  @override
+  String get actionDirections => 'Directions';
+
+  @override
+  String get actionWebsite => 'Website';
 }

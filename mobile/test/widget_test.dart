@@ -25,13 +25,14 @@ Widget _wrapWithLocalization(Widget child) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('MainNavigationScreen renders with 4-item bottom navigation and interacts with Assistant',
+  testWidgets('MainNavigationScreen renders with 5-item bottom navigation and interacts with Help Desk and Assistant',
       (WidgetTester tester) async {
     await tester.pumpWidget(_wrapWithLocalization(const MainNavigationScreen()));
 
-    // 1. Initial screen should show bottom navigation with all 4 destinations
+    // 1. Initial screen should show bottom navigation with all 5 destinations
     expect(find.text('Scan'), findsWidgets);
     expect(find.text('Map'), findsWidgets);
+    expect(find.text('Help Desk'), findsWidgets);
     expect(find.text('Assistant'), findsWidgets);
     expect(find.text('Profile'), findsWidgets);
 
@@ -42,7 +43,14 @@ void main() {
     expect(find.text('Farm Map'), findsOneWidget);
     expect(find.text('Mark My Farm'), findsOneWidget);
 
-    // 3. Navigate to Assistant screen
+    // 3. Navigate to Help Desk screen
+    await tester.tap(find.byIcon(Icons.support_agent_outlined));
+    await tester.pump();
+
+    expect(find.text('Help Desk'), findsWidgets);
+    expect(find.text('Find agricultural support near you'), findsOneWidget);
+
+    // 4. Navigate to Assistant screen
     await tester.tap(find.byIcon(Icons.smart_toy_outlined));
     await tester.pump();
 

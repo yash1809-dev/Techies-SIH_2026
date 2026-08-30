@@ -1,9 +1,15 @@
-/// Configuration for Mapbox Maps and Intra-Farm Navigation.
+/// Configuration for Mapbox Maps, Intra-Farm Navigation, and Google Places.
 class MapConfig {
   /// Mapbox public access token configured securely via:
   /// `--dart-define=MAPBOX_ACCESS_TOKEN=your_token_here`
   static String get mapboxAccessToken {
     return const String.fromEnvironment('MAPBOX_ACCESS_TOKEN', defaultValue: '');
+  }
+
+  /// Google Places API key (New Places API) configured securely via:
+  /// `--dart-define=GOOGLE_PLACES_API_KEY=your_key_here`
+  static String get googlePlacesApiKey {
+    return const String.fromEnvironment('GOOGLE_PLACES_API_KEY', defaultValue: '');
   }
 
   /// Mapbox satellite style URI for high-detail agricultural crop view.

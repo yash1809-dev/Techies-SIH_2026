@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:app/l10n/app_localizations.dart';
 import '../widgets/nature_background.dart';
 import 'assistant/assistant_screen.dart';
+import 'help_desk/help_desk_screen.dart';
 import 'map/map_screen.dart';
 import 'profile/profile_screen.dart';
 import 'scan/scan_screen.dart';
@@ -19,6 +20,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   final List<Widget> _screens = const [
     ScanScreen(),
     MapScreen(),
+    HelpDeskScreen(),
     AssistantScreen(),
     ProfileScreen(),
   ];
@@ -56,6 +58,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
               label: l10n?.navMap ?? 'Map',
             ),
             NavigationDestination(
+              icon: const Icon(Icons.support_agent_outlined),
+              selectedIcon: const Icon(Icons.support_agent),
+              label: l10n?.navHelpDesk ?? 'Help Desk',
+            ),
+            NavigationDestination(
               icon: const Icon(Icons.smart_toy_outlined),
               selectedIcon: const Icon(Icons.smart_toy),
               label: l10n?.navAssistant ?? 'Assistant',
@@ -71,3 +78,4 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     );
   }
 }
+

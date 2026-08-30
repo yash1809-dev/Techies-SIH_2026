@@ -27,6 +27,9 @@ class AppLocalizationsHi extends AppLocalizations {
   String get navMap => 'मानचित्र';
 
   @override
+  String get navHelpDesk => 'सहायता';
+
+  @override
   String get navAssistant => 'सहायक';
 
   @override
@@ -466,4 +469,86 @@ class AppLocalizationsHi extends AppLocalizations {
   @override
   String get notificationChannelDesc =>
       'किसानबंधु से मौसम और फसल जोखिम संबंधी चेतावनियाँ';
+
+  @override
+  String get helpDeskTitle => 'कृषि सहायता केंद्र';
+
+  @override
+  String get helpDeskSubtitle => 'अपने निकटतम कृषि सहायता एवं विशेषज्ञ खोजें';
+
+  @override
+  String get helpDeskLocating => 'आपकी वर्तमान स्थिति खोजी जा रही है...';
+
+  @override
+  String helpDeskSearchingNear(Object location) {
+    return '$location के निकट खोज रहे हैं';
+  }
+
+  @override
+  String get helpDeskSearchingCurrent =>
+      'आपकी वर्तमान स्थिति के निकट खोज रहे हैं';
+
+  @override
+  String get helpDeskSearching =>
+      'निकटतम कृषि सहायता केंद्र खोजे जा रहे हैं...';
+
+  @override
+  String get helpDeskNoResults => 'निकट कोई कृषि सहायता केंद्र नहीं मिला।';
+
+  @override
+  String helpDeskSearchWider(Object radius) {
+    return 'विस्तृत क्षेत्र में खोजें ($radius किमी)';
+  }
+
+  @override
+  String get helpDeskSearchAgain => 'पुनः खोजें';
+
+  @override
+  String get helpDeskPermissionDenied =>
+      'निकटतम कृषि सहायता खोजने के लिए स्थान (लोकेशन) अनुमति आवश्यक है।';
+
+  @override
+  String get helpDeskPermissionPermDenied =>
+      'स्थान अनुमति स्थायी रूप से बंद है। कृपया इसे सेटिंग्स में सक्षम करें।';
+
+  @override
+  String get helpDeskLocationDisabled =>
+      'स्थान सेवाएँ बंद हैं। निकटतम कृषि सहायता खोजने के लिए स्थान चालू करें।';
+
+  @override
+  String get helpDeskOfflineError =>
+      'निकटतम कृषि सेवाएँ लोड करने में असमर्थ। कृपया इंटरनेट कनेक्शन जांचें और पुनः प्रयास करें।';
+
+  @override
+  String get helpDeskTryAgain => 'पुनः प्रयास करें';
+
+  @override
+  String get helpDeskOpenSettings => 'सेटिंग्स खोलें';
+
+  @override
+  String get categoryAll => 'सभी';
+
+  @override
+  String get categoryLabs => 'प्रयोगशालाएँ';
+
+  @override
+  String get categoryExperts => 'केवीके एवं विशेषज्ञ';
+
+  @override
+  String get categoryResearch => 'अनुसंधान केंद्र';
+
+  @override
+  String get categoryGovernment => 'सरकारी कृषि विभाग';
+
+  @override
+  String get categoryDiseaseHelp => 'रोग निदान केंद्र';
+
+  @override
+  String get actionCall => 'कॉल करें';
+
+  @override
+  String get actionDirections => 'दिशा-निर्देश';
+
+  @override
+  String get actionWebsite => 'वेबसाइट';
 }

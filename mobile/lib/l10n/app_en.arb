@@ -7,6 +7,7 @@
 
   "navScan": "Scan",
   "navMap": "Map",
+  "navHelpDesk": "Help Desk",
   "navAssistant": "Assistant",
   "navProfile": "Profile",
 
@@ -162,5 +163,30 @@
   "weatherConditions": "Weather Conditions",
 
   "notificationChannelName": "Agricultural Alerts",
-  "notificationChannelDesc": "Weather and disease risk alerts from KisaanBandhu"
+  "notificationChannelDesc": "Weather and disease risk alerts from KisaanBandhu",
+
+  "helpDeskTitle": "Help Desk",
+  "helpDeskSubtitle": "Find agricultural support near you",
+  "helpDeskLocating": "Acquiring your location...",
+  "helpDeskSearchingNear": "Searching near {location}",
+  "helpDeskSearchingCurrent": "Searching near your current location",
+  "helpDeskSearching": "Finding agricultural support near you...",
+  "helpDeskNoResults": "No agricultural support found nearby.",
+  "helpDeskSearchWider": "Search Wider Area ({radius} km)",
+  "helpDeskSearchAgain": "Search Again",
+  "helpDeskPermissionDenied": "Location permission is required to find agricultural support near you.",
+  "helpDeskPermissionPermDenied": "Location permission is permanently disabled. Please enable it in Settings.",
+  "helpDeskLocationDisabled": "Location services are turned off. Please enable location to find nearby agricultural support.",
+  "helpDeskOfflineError": "Unable to load nearby agricultural services. Please check your internet connection and try again.",
+  "helpDeskTryAgain": "Try Again",
+  "helpDeskOpenSettings": "Open Settings",
+  "categoryAll": "All",
+  "categoryLabs": "Labs",
+  "categoryExperts": "Experts & KVK",
+  "categoryResearch": "Research",
+  "categoryGovernment": "Government",
+  "categoryDiseaseHelp": "Disease Help",
+  "actionCall": "Call",
+  "actionDirections": "Directions",
+  "actionWebsite": "Website"
 }

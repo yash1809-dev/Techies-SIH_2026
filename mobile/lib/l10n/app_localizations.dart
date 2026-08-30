@@ -134,6 +134,12 @@ abstract class AppLocalizations {
   /// **'Map'**
   String get navMap;
 
+  /// No description provided for @navHelpDesk.
+  ///
+  /// In en, this message translates to:
+  /// **'Help Desk'**
+  String get navHelpDesk;
+
   /// No description provided for @navAssistant.
   ///
   /// In en, this message translates to:
@@ -991,6 +997,150 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Weather and disease risk alerts from KisaanBandhu'**
   String get notificationChannelDesc;
+
+  /// No description provided for @helpDeskTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Help Desk'**
+  String get helpDeskTitle;
+
+  /// No description provided for @helpDeskSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Find agricultural support near you'**
+  String get helpDeskSubtitle;
+
+  /// No description provided for @helpDeskLocating.
+  ///
+  /// In en, this message translates to:
+  /// **'Acquiring your location...'**
+  String get helpDeskLocating;
+
+  /// No description provided for @helpDeskSearchingNear.
+  ///
+  /// In en, this message translates to:
+  /// **'Searching near {location}'**
+  String helpDeskSearchingNear(Object location);
+
+  /// No description provided for @helpDeskSearchingCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Searching near your current location'**
+  String get helpDeskSearchingCurrent;
+
+  /// No description provided for @helpDeskSearching.
+  ///
+  /// In en, this message translates to:
+  /// **'Finding agricultural support near you...'**
+  String get helpDeskSearching;
+
+  /// No description provided for @helpDeskNoResults.
+  ///
+  /// In en, this message translates to:
+  /// **'No agricultural support found nearby.'**
+  String get helpDeskNoResults;
+
+  /// No description provided for @helpDeskSearchWider.
+  ///
+  /// In en, this message translates to:
+  /// **'Search Wider Area ({radius} km)'**
+  String helpDeskSearchWider(Object radius);
+
+  /// No description provided for @helpDeskSearchAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Search Again'**
+  String get helpDeskSearchAgain;
+
+  /// No description provided for @helpDeskPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Location permission is required to find agricultural support near you.'**
+  String get helpDeskPermissionDenied;
+
+  /// No description provided for @helpDeskPermissionPermDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Location permission is permanently disabled. Please enable it in Settings.'**
+  String get helpDeskPermissionPermDenied;
+
+  /// No description provided for @helpDeskLocationDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Location services are turned off. Please enable location to find nearby agricultural support.'**
+  String get helpDeskLocationDisabled;
+
+  /// No description provided for @helpDeskOfflineError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to load nearby agricultural services. Please check your internet connection and try again.'**
+  String get helpDeskOfflineError;
+
+  /// No description provided for @helpDeskTryAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Try Again'**
+  String get helpDeskTryAgain;
+
+  /// No description provided for @helpDeskOpenSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Settings'**
+  String get helpDeskOpenSettings;
+
+  /// No description provided for @categoryAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get categoryAll;
+
+  /// No description provided for @categoryLabs.
+  ///
+  /// In en, this message translates to:
+  /// **'Labs'**
+  String get categoryLabs;
+
+  /// No description provided for @categoryExperts.
+  ///
+  /// In en, this message translates to:
+  /// **'Experts & KVK'**
+  String get categoryExperts;
+
+  /// No description provided for @categoryResearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Research'**
+  String get categoryResearch;
+
+  /// No description provided for @categoryGovernment.
+  ///
+  /// In en, this message translates to:
+  /// **'Government'**
+  String get categoryGovernment;
+
+  /// No description provided for @categoryDiseaseHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Disease Help'**
+  String get categoryDiseaseHelp;
+
+  /// No description provided for @actionCall.
+  ///
+  /// In en, this message translates to:
+  /// **'Call'**
+  String get actionCall;
+
+  /// No description provided for @actionDirections.
+  ///
+  /// In en, this message translates to:
+  /// **'Directions'**
+  String get actionDirections;
+
+  /// No description provided for @actionWebsite.
+  ///
+  /// In en, this message translates to:
+  /// **'Website'**
+  String get actionWebsite;
 }
 
 class _AppLocalizationsDelegate

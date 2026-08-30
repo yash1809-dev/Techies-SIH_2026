@@ -7,6 +7,7 @@
 
   "navScan": "स्कैन",
   "navMap": "मानचित्र",
+  "navHelpDesk": "सहायता",
   "navAssistant": "सहायक",
   "navProfile": "प्रोफ़ाइल",
 
@@ -162,5 +163,30 @@
   "weatherConditions": "मौसम की स्थिति",
 
   "notificationChannelName": "कृषि अलर्ट",
-  "notificationChannelDesc": "किसानबंधु से मौसम और फसल जोखिम संबंधी चेतावनियाँ"
+  "notificationChannelDesc": "किसानबंधु से मौसम और फसल जोखिम संबंधी चेतावनियाँ",
+
+  "helpDeskTitle": "कृषि सहायता केंद्र",
+  "helpDeskSubtitle": "अपने निकटतम कृषि सहायता एवं विशेषज्ञ खोजें",
+  "helpDeskLocating": "आपकी वर्तमान स्थिति खोजी जा रही है...",
+  "helpDeskSearchingNear": "{location} के निकट खोज रहे हैं",
+  "helpDeskSearchingCurrent": "आपकी वर्तमान स्थिति के निकट खोज रहे हैं",
+  "helpDeskSearching": "निकटतम कृषि सहायता केंद्र खोजे जा रहे हैं...",
+  "helpDeskNoResults": "निकट कोई कृषि सहायता केंद्र नहीं मिला।",
+  "helpDeskSearchWider": "विस्तृत क्षेत्र में खोजें ({radius} किमी)",
+  "helpDeskSearchAgain": "पुनः खोजें",
+  "helpDeskPermissionDenied": "निकटतम कृषि सहायता खोजने के लिए स्थान (लोकेशन) अनुमति आवश्यक है।",
+  "helpDeskPermissionPermDenied": "स्थान अनुमति स्थायी रूप से बंद है। कृपया इसे सेटिंग्स में सक्षम करें।",
+  "helpDeskLocationDisabled": "स्थान सेवाएँ बंद हैं। निकटतम कृषि सहायता खोजने के लिए स्थान चालू करें।",
+  "helpDeskOfflineError": "निकटतम कृषि सेवाएँ लोड करने में असमर्थ। कृपया इंटरनेट कनेक्शन जांचें और पुनः प्रयास करें।",
+  "helpDeskTryAgain": "पुनः प्रयास करें",
+  "helpDeskOpenSettings": "सेटिंग्स खोलें",
+  "categoryAll": "सभी",
+  "categoryLabs": "प्रयोगशालाएँ",
+  "categoryExperts": "केवीके एवं विशेषज्ञ",
+  "categoryResearch": "अनुसंधान केंद्र",
+  "categoryGovernment": "सरकारी कृषि विभाग",
+  "categoryDiseaseHelp": "रोग निदान केंद्र",
+  "actionCall": "कॉल करें",
+  "actionDirections": "दिशा-निर्देश",
+  "actionWebsite": "वेबसाइट"
 }
