@@ -12,8 +12,8 @@ void main() {
     const double marginThreshold = 0.05;
     const double blurThreshold = 1293.81;
 
-    test('Class 0: soybean_healthy passes all checks as valid target', () {
-      final probs = [0.95, 0.01, 0.01, 0.01, 0.01, 0.005, 0.005];
+    test('Class 0: Soybean_Healthy passes all checks as valid target', () {
+      final probs = [0.95, 0.01, 0.01, 0.01, 0.01, 0.01];
       final result = PredictionResult.evaluate(
         probabilities: probs,
         classMapping: mapping,
@@ -26,14 +26,14 @@ void main() {
       expect(result.state, InferenceState.validTarget);
       expect(result.isValid, isTrue);
       expect(result.classIndex, 0);
-      expect(result.predictedClass, 'soybean_healthy');
+      expect(result.predictedClass, 'Soybean_Healthy');
       expect(result.crop, 'Soybean');
       expect(result.condition, 'Healthy');
       expect(result.displayTitle, 'Soybean • Healthy');
     });
 
-    test('Class 1: soybean_bacterial_blight passes as valid target', () {
-      final probs = [0.02, 0.90, 0.02, 0.01, 0.02, 0.01, 0.02];
+    test('Class 1: Soybean_Caterpillar passes as valid target', () {
+      final probs = [0.02, 0.90, 0.02, 0.02, 0.02, 0.02];
       final result = PredictionResult.evaluate(
         probabilities: probs,
         classMapping: mapping,
@@ -46,13 +46,13 @@ void main() {
       expect(result.state, InferenceState.validTarget);
       expect(result.isValid, isTrue);
       expect(result.classIndex, 1);
-      expect(result.predictedClass, 'soybean_bacterial_blight');
+      expect(result.predictedClass, 'Soybean_Caterpillar');
       expect(result.crop, 'Soybean');
-      expect(result.condition, 'Bacterial Blight');
+      expect(result.condition, 'Caterpillar');
     });
 
-    test('Class 2: soybean_whitefly passes as valid target', () {
-      final probs = [0.01, 0.02, 0.92, 0.01, 0.01, 0.01, 0.02];
+    test('Class 2: Soybean_Bacterial_Blight passes as valid target', () {
+      final probs = [0.01, 0.02, 0.92, 0.01, 0.02, 0.02];
       final result = PredictionResult.evaluate(
         probabilities: probs,
         classMapping: mapping,
@@ -65,13 +65,13 @@ void main() {
       expect(result.state, InferenceState.validTarget);
       expect(result.isValid, isTrue);
       expect(result.classIndex, 2);
-      expect(result.predictedClass, 'soybean_whitefly');
+      expect(result.predictedClass, 'Soybean_Bacterial_Blight');
       expect(result.crop, 'Soybean');
-      expect(result.condition, 'Whitefly');
+      expect(result.condition, 'Bacterial Blight');
     });
 
-    test('Class 3: cotton_healthy passes as valid target', () {
-      final probs = [0.01, 0.01, 0.01, 0.88, 0.04, 0.02, 0.03];
+    test('Class 3: Cotton_Healthy passes as valid target', () {
+      final probs = [0.01, 0.02, 0.01, 0.88, 0.04, 0.04];
       final result = PredictionResult.evaluate(
         probabilities: probs,
         classMapping: mapping,
@@ -84,13 +84,13 @@ void main() {
       expect(result.state, InferenceState.validTarget);
       expect(result.isValid, isTrue);
       expect(result.classIndex, 3);
-      expect(result.predictedClass, 'cotton_healthy');
+      expect(result.predictedClass, 'Cotton_Healthy');
       expect(result.crop, 'Cotton');
       expect(result.condition, 'Healthy');
     });
 
-    test('Class 4: cotton_bacterial_blight passes as valid target', () {
-      final probs = [0.01, 0.02, 0.01, 0.02, 0.89, 0.03, 0.02];
+    test('Class 4: Cotton_Bacterial_Blight passes as valid target', () {
+      final probs = [0.01, 0.02, 0.01, 0.02, 0.89, 0.05];
       final result = PredictionResult.evaluate(
         probabilities: probs,
         classMapping: mapping,
@@ -103,13 +103,13 @@ void main() {
       expect(result.state, InferenceState.validTarget);
       expect(result.isValid, isTrue);
       expect(result.classIndex, 4);
-      expect(result.predictedClass, 'cotton_bacterial_blight');
+      expect(result.predictedClass, 'Cotton_Bacterial_Blight');
       expect(result.crop, 'Cotton');
       expect(result.condition, 'Bacterial Blight');
     });
 
-    test('Class 5: cotton_pink_bollworm passes as valid target', () {
-      final probs = [0.01, 0.01, 0.02, 0.01, 0.01, 0.91, 0.03];
+    test('Class 5: Cotton_Pink_Bollworm passes as valid target', () {
+      final probs = [0.01, 0.01, 0.02, 0.01, 0.02, 0.93];
       final result = PredictionResult.evaluate(
         probabilities: probs,
         classMapping: mapping,
@@ -122,13 +122,13 @@ void main() {
       expect(result.state, InferenceState.validTarget);
       expect(result.isValid, isTrue);
       expect(result.classIndex, 5);
-      expect(result.predictedClass, 'cotton_pink_bollworm');
+      expect(result.predictedClass, 'Cotton_Pink_Bollworm');
       expect(result.crop, 'Cotton');
       expect(result.condition, 'Pink Bollworm');
     });
 
     test('Rejection Rule 1: Blurry image is rejected with image_unclear', () {
-      final probs = [0.95, 0.01, 0.01, 0.01, 0.01, 0.005, 0.005];
+      final probs = [0.95, 0.01, 0.01, 0.01, 0.01, 0.01];
       final result = PredictionResult.evaluate(
         probabilities: probs,
         classMapping: mapping,
@@ -146,7 +146,7 @@ void main() {
     });
 
     test('Rejection Rule 2: Low confidence (< 0.55) is rejected with uncertainLowConfidence', () {
-      final probs = [0.48, 0.20, 0.12, 0.05, 0.05, 0.05, 0.05];
+      final probs = [0.48, 0.20, 0.12, 0.10, 0.05, 0.05];
       final result = PredictionResult.evaluate(
         probabilities: probs,
         classMapping: mapping,
@@ -163,8 +163,8 @@ void main() {
     });
 
     test('Rejection Rule 3: Ambiguous top-1/top-2 margin (< 0.05) is rejected', () {
-      // Top-1 is 0.56, Top-2 is 0.53 -> Margin 0.03 < 0.05
-      final probs = [0.56, 0.53, 0.01, 0.0, 0.0, 0.0, 0.0];
+      // Top-1 is 0.56 (> 0.55), Top-2 is 0.53 -> Margin 0.03 < 0.05
+      final probs = [0.56, 0.53, 0.0, 0.0, 0.0, 0.0];
       final result = PredictionResult.evaluate(
         probabilities: probs,
         classMapping: mapping,
@@ -179,25 +179,6 @@ void main() {
       expect(result.isAmbiguous, isTrue);
       expect(result.margin, closeTo(0.03, 0.001));
       expect(result.displayTitle, 'Uncertain Detection');
-    });
-
-    test('Rejection Rule 4: Class 6 (negative) is classified as negativeUnsupported', () {
-      final probs = [0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.88];
-      final result = PredictionResult.evaluate(
-        probabilities: probs,
-        classMapping: mapping,
-        blurScore: testBlurGood,
-        confidenceThreshold: confThreshold,
-        marginThreshold: marginThreshold,
-        blurThreshold: blurThreshold,
-      );
-
-      expect(result.state, InferenceState.negativeUnsupported);
-      expect(result.isValid, isFalse);
-      expect(result.classIndex, 6);
-      expect(result.predictedClass, 'negative');
-      expect(result.displayTitle, 'Unsupported / Negative');
-      expect(result.displaySubtitle, 'Unsupported crop / plant — Non-target subject.');
     });
 
     test('Laplacian variance blur calculation produces correct variance on sharp image', () {

@@ -1,34 +1,22 @@
 {
-    "model": "MobileNetV2",
-    "input_width": 224,
-    "input_height": 224,
-    "input_channels": 3,
-    "classes": {
-        "0": "soybean_healthy",
-        "1": "soybean_bacterial_blight",
-        "2": "soybean_whitefly",
-        "3": "cotton_healthy",
-        "4": "cotton_bacterial_blight",
-        "5": "cotton_pink_bollworm",
-        "6": "negative"
-    },
+    "model_name": "KisaanBandhu_EfficientNetB0_V4",
+    "backbone": "EfficientNetB0",
+    "embedding_dim": 256,
+    "num_classes": 6,
+    "input_resolution": [
+        320,
+        320,
+        3
+    ],
     "confidence_threshold": 0.55,
     "margin_threshold": 0.05,
     "blur_threshold": 1293.81396484375,
-    "unknown_id": -1,
-    "unknown_label": "unknown",
-    "unclear_label": "image_unclear",
-    "negative_id": 6,
-    "negative_label": "negative",
-    "test_accuracy": 0.9810126423835754,
-    "validation_accuracy": 0.9840595111583422,
-    "inference_rules": [
-        "Do not use argmax alone.",
-        "Check image quality first.",
-        "Reject low-confidence predictions.",
-        "Reject ambiguous top-1/top-2 predictions.",
-        "Class 6 represents other/non-target crops.",
-        "Unknown is an inference-time rejection state.",
-        "image_unclear is an image-quality rejection state."
-    ]
+    "class_mapping": {
+        "0": "Soybean_Healthy",
+        "1": "Soybean_Caterpillar",
+        "2": "Soybean_Bacterial_Blight",
+        "3": "Cotton_Healthy",
+        "4": "Cotton_Bacterial_Blight",
+        "5": "Cotton_Pink_Bollworm"
+    }
 }

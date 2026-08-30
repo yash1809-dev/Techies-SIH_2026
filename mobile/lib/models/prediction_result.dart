@@ -165,7 +165,7 @@ class PredictionResult {
         if (condition == 'Healthy') {
           return Icons.check_circle_outline;
         }
-        if (condition == 'Whitefly' || condition == 'Pink Bollworm') {
+        if (condition == 'Caterpillar' || condition == 'Whitefly' || condition == 'Pink Bollworm') {
           return Icons.pest_control_outlined;
         }
         return Icons.coronavirus_outlined; // Bacterial blight
@@ -176,7 +176,7 @@ class PredictionResult {
   /// 1. Image quality / Blur threshold check (Laplacian variance >= blurThreshold)
   /// 2. Confidence threshold check (top1 >= confidenceThreshold)
   /// 3. Top-1 vs Top-2 margin check ((top1 - top2) >= marginThreshold)
-  /// 4. Negative class rejection (class 6 is non-target)
+  /// 4. Negative class rejection (if present)
   /// 5. Valid target extraction (classes 0..5)
   factory PredictionResult.evaluate({
     required List<double> probabilities,
@@ -205,7 +205,7 @@ class PredictionResult {
     final secondProb = secondEntry?.value ?? 0.0;
     final margin = maxProb - secondProb;
 
-    final rawClass = classMapping[bestIndex] ?? 'negative';
+    final rawClass = classMapping[bestIndex] ?? 'Soybean_Healthy';
     final secondRawClass = secondEntry != null ? classMapping[secondEntry.key] : null;
 
     final allProbs = <String, double>{};
@@ -238,7 +238,7 @@ class PredictionResult {
       condition = 'Ambiguous';
     }
     // Rule 4: Check negative class
-    else if (bestIndex == 6 || rawClass == 'negative') {
+    else if (rawClass.toLowerCase().contains('negative')) {
       state = InferenceState.negativeUnsupported;
       crop = 'Unsupported';
       condition = 'Negative';
@@ -271,37 +271,46 @@ class PredictionResult {
     );
   }
 
-  /// Parses the exact 7 classes into human-friendly crop & condition metadata.
+  /// Parses the exact 6 V4 classes into human-friendly crop & condition metadata.
   static ({String crop, String condition, bool isSupported}) parseClassDetails(
     int index,
     String rawClass,
   ) {
+    final lower = rawClass.toLowerCase();
+    if (lower.contains('caterpillar') || index == 1) {
+      return (crop: 'Soybean', condition: 'Caterpillar', isSupported: true);
+    }
+    if (lower.contains('pink') || lower.contains('bollworm') || index == 5) {
+      return (crop: 'Cotton', condition: 'Pink Bollworm', isSupported: true);
+    }
+    if (lower.contains('soybean') && (lower.contains('blight') || index == 2)) {
+      return (crop: 'Soybean', condition: 'Bacterial Blight', isSupported: true);
+    }
+    if (lower.contains('cotton') && (lower.contains('blight') || index == 4)) {
+      return (crop: 'Cotton', condition: 'Bacterial Blight', isSupported: true);
+    }
+    if (lower.contains('soybean') && (lower.contains('healthy') || index == 0)) {
+      return (crop: 'Soybean', condition: 'Healthy', isSupported: true);
+    }
+    if (lower.contains('cotton') && (lower.contains('healthy') || index == 3)) {
+      return (crop: 'Cotton', condition: 'Healthy', isSupported: true);
+    }
+    if (lower.contains('whitefly')) {
+      return (crop: 'Soybean', condition: 'Whitefly', isSupported: true);
+    }
     switch (index) {
       case 0:
         return (crop: 'Soybean', condition: 'Healthy', isSupported: true);
       case 1:
-        return (
-          crop: 'Soybean',
-          condition: 'Bacterial Blight',
-          isSupported: true,
-        );
+        return (crop: 'Soybean', condition: 'Caterpillar', isSupported: true);
       case 2:
-        return (crop: 'Soybean', condition: 'Whitefly', isSupported: true);
+        return (crop: 'Soybean', condition: 'Bacterial Blight', isSupported: true);
       case 3:
         return (crop: 'Cotton', condition: 'Healthy', isSupported: true);
       case 4:
-        return (
-          crop: 'Cotton',
-          condition: 'Bacterial Blight',
-          isSupported: true,
-        );
+        return (crop: 'Cotton', condition: 'Bacterial Blight', isSupported: true);
       case 5:
-        return (
-          crop: 'Cotton',
-          condition: 'Pink Bollworm',
-          isSupported: true,
-        );
-      case 6:
+        return (crop: 'Cotton', condition: 'Pink Bollworm', isSupported: true);
       default:
         return (crop: 'Unsupported', condition: 'Negative', isSupported: false);
     }

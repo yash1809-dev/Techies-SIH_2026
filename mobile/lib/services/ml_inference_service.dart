@@ -25,20 +25,19 @@ class MLInferenceService {
   static const String classMappingAssetPath = 'assets/ml/class_mapping_v4.json';
   static const String configAssetPath = 'assets/ml/inference_config_v4.json';
 
-  static const int inputWidth = 224;
-  static const int inputHeight = 224;
+  static const int inputWidth = 320;
+  static const int inputHeight = 320;
   static const int inputChannels = 3;
-  static const int numClasses = 7;
+  static const int numClasses = 6;
 
-  /// Default 7-class mapping from source of truth.
+  /// Default 6-class mapping for Kisaan Bandhu V4.
   static const Map<int, String> fallbackClassMapping = {
-    0: 'soybean_healthy',
-    1: 'soybean_bacterial_blight',
-    2: 'soybean_whitefly',
-    3: 'cotton_healthy',
-    4: 'cotton_bacterial_blight',
-    5: 'cotton_pink_bollworm',
-    6: 'negative',
+    0: 'Soybean_Healthy',
+    1: 'Soybean_Caterpillar',
+    2: 'Soybean_Bacterial_Blight',
+    3: 'Cotton_Healthy',
+    4: 'Cotton_Bacterial_Blight',
+    5: 'Cotton_Pink_Bollworm',
   };
 
   Interpreter? _interpreter;
@@ -89,7 +88,9 @@ class MLInferenceService {
 
       _interpreter?.allocateTensors();
       _isInitialized = true;
-      debugPrint('[MLInferenceService] V4 Model loaded. Input: ${_interpreter?.getInputTensor(0).shape}, Output: ${_interpreter?.getOutputTensor(0).shape}');
+      debugPrint('[V4] model loaded');
+      debugPrint('[V4] input shape = ${_interpreter?.getInputTensor(0).shape}');
+      debugPrint('[V4] output shape = ${_interpreter?.getOutputTensor(0).shape}');
     } catch (e, stack) {
       debugPrint('[MLInferenceService] V4 Initialization failed: $e\n$stack');
       _isInitialized = false;
@@ -156,17 +157,11 @@ class MLInferenceService {
 
     final stopwatch = Stopwatch()..start();
 
-    debugPrint('[FP_TRACE] PREPROCESS_START');
     final preprocessed = await compute(_preprocessImageBytes, bytes);
     if (preprocessed == null) {
       throw Exception('Failed to decode or preprocess image bytes.');
     }
-    debugPrint('[FP_TRACE] PREPROCESS_COMPLETE\n  width=${MLInferenceService.inputWidth}\n  height=${MLInferenceService.inputHeight}\n  bytes=${bytes.length}');
-    debugPrint('[FP_TRACE] QUALITY_CHECK_START\n  variance=${preprocessed.blurScore}');
-    final isClear = preprocessed.blurScore >= _blurThreshold;
-    debugPrint('[FP_TRACE] QUALITY_CHECK_RESULT\n  clear=$isClear\n  variance=${preprocessed.blurScore}');
 
-    debugPrint('[FP_TRACE] V4_START');
     final outputTensor = List.generate(
       1,
       (_) => List<double>.filled(numClasses, 0.0),
@@ -187,11 +182,16 @@ class MLInferenceService {
       inferenceTimeMs: stopwatch.elapsedMilliseconds,
     );
 
-    debugPrint('[FP_TRACE] V4_RESULT\n  class=${result.predictedClass}\n  condition=${result.condition}\n  confidence=${result.confidencePercentage}\n  margin=${result.marginPercentage}\n  imageClear=${!result.isBlurry}');
+    debugPrint('[V4] raw output = $probabilities');
+    debugPrint('[V4] predicted index = ${result.classIndex}');
+    debugPrint('[V4] predicted class = ${result.predictedClass}');
+    debugPrint('[V4] confidence = ${result.confidencePercentage}');
+    debugPrint('[V4] inference time = ${stopwatch.elapsedMilliseconds} ms');
+
     return result;
   }
 
-  /// Runs inference on a live [CameraImage] frame stream.
+  /// Runs inference on a live [CameraImage] frame stream with fast direct sampling.
   Future<PredictionResult> classifyCameraImage(CameraImage cameraImage) async {
     if (!_isInitialized || _interpreter == null) {
       await initialize();
@@ -214,7 +214,7 @@ class MLInferenceService {
 
     final probabilities = List<double>.from(outputTensor[0]);
 
-    return PredictionResult.evaluate(
+    final result = PredictionResult.evaluate(
       probabilities: probabilities,
       classMapping: _classMapping,
       blurScore: isBlurCheckEnabled ? preprocessed.blurScore : _blurThreshold + 1.0,
@@ -223,77 +223,125 @@ class MLInferenceService {
       blurThreshold: _blurThreshold,
       inferenceTimeMs: stopwatch.elapsedMilliseconds,
     );
+
+    debugPrint('[V4] raw output = $probabilities');
+    debugPrint('[V4] predicted index = ${result.classIndex}');
+    debugPrint('[V4] predicted class = ${result.predictedClass}');
+    debugPrint('[V4] confidence = ${result.confidencePercentage}');
+    debugPrint('[V4] inference time = ${stopwatch.elapsedMilliseconds} ms');
+
+    return result;
   }
 
-  /// Converts a [CameraImage] to a 4D input tensor and computes image blur score.
+  /// Converts a [CameraImage] directly to a 320x320 RGB tensor and computes blur score.
   _PreprocessedData? _preprocessCameraImage(CameraImage image) {
-    img_lib.Image? rgbImage;
-
-    if (image.format.group == ImageFormatGroup.yuv420) {
-      rgbImage = _convertYUV420ToImage(image);
-    } else if (image.format.group == ImageFormatGroup.bgra8888) {
-      rgbImage = _convertBGRA8888ToImage(image);
-    } else if (image.format.group == ImageFormatGroup.jpeg) {
-      rgbImage = img_lib.decodeJpg(image.planes[0].bytes);
-    }
-
-    if (rgbImage == null) return null;
-
-    final blurScore = computeLaplacianVariance(rgbImage);
-
-    final resized = img_lib.copyResize(
-      rgbImage,
-      width: inputWidth,
-      height: inputHeight,
-      interpolation: img_lib.Interpolation.linear,
-    );
-
-    final tensor = _imageToTensor(resized);
-    return _PreprocessedData(tensor, blurScore);
-  }
-
-  /// Converts YUV420 camera frame planes into an [img_lib.Image].
-  img_lib.Image _convertYUV420ToImage(CameraImage image) {
     final int width = image.width;
     final int height = image.height;
-    final img = img_lib.Image(width: width, height: height);
+    if (width <= 0 || height <= 0) return null;
 
-    final yPlane = image.planes[0];
-    final uPlane = image.planes[1];
-    final vPlane = image.planes[2];
+    final tensor = List.generate(
+      1,
+      (_) => List.generate(
+        inputHeight,
+        (y) => List.generate(
+          inputWidth,
+          (x) => List<double>.filled(3, 0.0),
+        ),
+      ),
+    );
 
-    final int yRowStride = yPlane.bytesPerRow;
-    final int uvRowStride = uPlane.bytesPerRow;
-    final int uvPixelStride = uPlane.bytesPerPixel ?? 1;
+    if (image.format.group == ImageFormatGroup.yuv420 && image.planes.length >= 3) {
+      final yPlane = image.planes[0];
+      final uPlane = image.planes[1];
+      final vPlane = image.planes[2];
 
-    for (int y = 0; y < height; y++) {
-      for (int x = 0; x < width; x++) {
-        final int uvIndex = (y >> 1) * uvRowStride + (x >> 1) * uvPixelStride;
-        final int yIndex = y * yRowStride + x;
+      final int yRowStride = yPlane.bytesPerRow;
+      final int uvRowStride = uPlane.bytesPerRow;
+      final int uvPixelStride = uPlane.bytesPerPixel ?? 1;
 
-        final int yVal = yPlane.bytes[yIndex];
-        final int uVal = uPlane.bytes[uvIndex];
-        final int vVal = vPlane.bytes[uvIndex];
+      for (int tY = 0; tY < inputHeight; tY++) {
+        final int srcY = (tY * height) ~/ inputHeight;
+        final int yRowOffset = srcY * yRowStride;
+        final int uvYOffset = (srcY >> 1) * uvRowStride;
 
-        int r = (yVal + (1.370705 * (vVal - 128))).round().clamp(0, 255);
-        int g = (yVal - (0.337633 * (uVal - 128)) - (0.698001 * (vVal - 128))).round().clamp(0, 255);
-        int b = (yVal + (1.732446 * (uVal - 128))).round().clamp(0, 255);
+        for (int tX = 0; tX < inputWidth; tX++) {
+          final int srcX = (tX * width) ~/ inputWidth;
+          final int uvIndex = uvYOffset + (srcX >> 1) * uvPixelStride;
+          final int yIndex = yRowOffset + srcX;
 
-        img.setPixelRgb(x, y, r, g, b);
+          final int yVal = yPlane.bytes[yIndex];
+          final int uVal = uPlane.bytes[uvIndex];
+          final int vVal = vPlane.bytes[uvIndex];
+
+          final double r = (yVal + (1.370705 * (vVal - 128))).clamp(0, 255).toDouble();
+          final double g = (yVal - (0.337633 * (uVal - 128)) - (0.698001 * (vVal - 128))).clamp(0, 255).toDouble();
+          final double b = (yVal + (1.732446 * (uVal - 128))).clamp(0, 255).toDouble();
+
+          tensor[0][tY][tX][0] = r;
+          tensor[0][tY][tX][1] = g;
+          tensor[0][tY][tX][2] = b;
+        }
+      }
+    } else if (image.format.group == ImageFormatGroup.bgra8888) {
+      final plane = image.planes[0];
+      final bytes = plane.bytes;
+      final int rowStride = plane.bytesPerRow;
+
+      for (int tY = 0; tY < inputHeight; tY++) {
+        final int srcY = (tY * height) ~/ inputHeight;
+        final int rowOffset = srcY * rowStride;
+
+        for (int tX = 0; tX < inputWidth; tX++) {
+          final int srcX = (tX * width) ~/ inputWidth;
+          final int pixelIndex = rowOffset + (srcX * 4);
+
+          final double b = bytes[pixelIndex].toDouble();
+          final double g = bytes[pixelIndex + 1].toDouble();
+          final double r = bytes[pixelIndex + 2].toDouble();
+
+          tensor[0][tY][tX][0] = r;
+          tensor[0][tY][tX][1] = g;
+          tensor[0][tY][tX][2] = b;
+        }
+      }
+    } else {
+      final decoded = img_lib.decodeImage(image.planes[0].bytes);
+      if (decoded == null) return null;
+      final resized = img_lib.copyResize(decoded, width: inputWidth, height: inputHeight);
+      return _PreprocessedData(_imageToTensor(resized), computeLaplacianVariance(resized));
+    }
+
+    // Fast Laplacian on sampled 320x320 grid
+    double sumLap = 0.0;
+    double sumSqLap = 0.0;
+    int countLap = 0;
+
+    for (int y = 1; y < inputHeight - 1; y++) {
+      for (int x = 1; x < inputWidth - 1; x++) {
+        final double center = 0.299 * tensor[0][y][x][0] + 0.587 * tensor[0][y][x][1] + 0.114 * tensor[0][y][x][2];
+        final double top = 0.299 * tensor[0][y - 1][x][0] + 0.587 * tensor[0][y - 1][x][1] + 0.114 * tensor[0][y - 1][x][2];
+        final double bottom = 0.299 * tensor[0][y + 1][x][0] + 0.587 * tensor[0][y + 1][x][1] + 0.114 * tensor[0][y + 1][x][2];
+        final double left = 0.299 * tensor[0][y][x - 1][0] + 0.587 * tensor[0][y][x - 1][1] + 0.114 * tensor[0][y][x - 1][2];
+        final double right = 0.299 * tensor[0][y][x + 1][0] + 0.587 * tensor[0][y][x + 1][1] + 0.114 * tensor[0][y][x + 1][2];
+        final double topLeft = 0.299 * tensor[0][y - 1][x - 1][0] + 0.587 * tensor[0][y - 1][x - 1][1] + 0.114 * tensor[0][y - 1][x - 1][2];
+        final double topRight = 0.299 * tensor[0][y - 1][x + 1][0] + 0.587 * tensor[0][y - 1][x + 1][1] + 0.114 * tensor[0][y - 1][x + 1][2];
+        final double bottomLeft = 0.299 * tensor[0][y + 1][x - 1][0] + 0.587 * tensor[0][y + 1][x - 1][1] + 0.114 * tensor[0][y + 1][x - 1][2];
+        final double bottomRight = 0.299 * tensor[0][y + 1][x + 1][0] + 0.587 * tensor[0][y + 1][x + 1][1] + 0.114 * tensor[0][y + 1][x + 1][2];
+
+        final double d2x = (topLeft - 2.0 * top + topRight) + 2.0 * (left - 2.0 * center + right) + (bottomLeft - 2.0 * bottom + bottomRight);
+        final double d2y = (topLeft - 2.0 * left + bottomLeft) + 2.0 * (top - 2.0 * center + bottom) + (topRight - 2.0 * right + bottomRight);
+        final double lap = d2x + d2y;
+
+        sumLap += lap;
+        sumSqLap += lap * lap;
+        countLap++;
       }
     }
-    return img;
-  }
 
-  /// Converts BGRA8888 camera frame planes (iOS) into an [img_lib.Image].
-  img_lib.Image _convertBGRA8888ToImage(CameraImage image) {
-    final plane = image.planes[0];
-    return img_lib.Image.fromBytes(
-      width: image.width,
-      height: image.height,
-      bytes: plane.bytes.buffer,
-      order: img_lib.ChannelOrder.bgra,
-    );
+    final double mean = countLap > 0 ? (sumLap / countLap) : 0.0;
+    final double blurScore = countLap > 0 ? ((sumSqLap / countLap) - (mean * mean)) : 0.0;
+
+    return _PreprocessedData(tensor, blurScore);
   }
 
   /// Releases model resources and closes interpreter.

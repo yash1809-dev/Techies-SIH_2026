@@ -1,9 +1,8 @@
 {
-    "0": "soybean_healthy",
-    "1": "soybean_bacterial_blight",
-    "2": "soybean_whitefly",
-    "3": "cotton_healthy",
-    "4": "cotton_bacterial_blight",
-    "5": "cotton_pink_bollworm",
-    "6": "negative"
+    "0": "Soybean_Healthy",
+    "1": "Soybean_Caterpillar",
+    "2": "Soybean_Bacterial_Blight",
+    "3": "Cotton_Healthy",
+    "4": "Cotton_Bacterial_Blight",
+    "5": "Cotton_Pink_Bollworm"
 }

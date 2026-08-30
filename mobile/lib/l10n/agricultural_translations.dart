@@ -35,6 +35,9 @@ class AgriculturalTranslations {
     if (lower.contains('bacterial') || lower.contains('blight')) {
       return lang == 'hi' ? 'जीवाणु झुलसा रोग' : 'Bacterial Blight';
     }
+    if (lower.contains('caterpillar') || lower.contains('larva')) {
+      return lang == 'hi' ? 'इल्ली / सुंडी' : 'Caterpillar';
+    }
     if (lower.contains('whitefly')) {
       return lang == 'hi' ? 'सफेद मक्खी' : 'Whitefly';
     }

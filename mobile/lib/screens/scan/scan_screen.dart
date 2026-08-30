@@ -168,7 +168,7 @@ class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
 
   /// Throttled callback receiving live camera frames from CameraService (~2 frames/sec)
   Future<void> _handleLiveCameraFrame(CameraImage image) async {
-    if (!mounted || !_isLiveScanEnabled) return;
+    if (!mounted || !_isLiveScanEnabled || _isLiveInferring) return;
 
     try {
       setState(() {
