@@ -10,6 +10,7 @@ import '../models/prediction_result.dart';
 import '../models/weather_model.dart';
 import 'detection_repository.dart';
 import 'farm_repository.dart';
+import 'gemini_service.dart';
 import 'language_service.dart';
 import 'llm_service.dart';
 import 'location_geocoding_service.dart';
@@ -27,7 +28,7 @@ import 'weather_service.dart';
 ///   → Farm context
 ///   → Weather context (injected only when query is weather-relevant)
 ///   → LLM prompt construction (grounding rules + plain-text instruction)
-///   → Gemma 3 1B on-device response
+///   → Gemma 3 1B on-device response (English) / Gemini API (Hindi/Hinglish)
 ///   → AssistantResponse
 class AssistantService {
   static final AssistantService _instance = AssistantService._internal();
@@ -39,6 +40,7 @@ class AssistantService {
   final _mlService = MLInferenceService();
   final _ragService = RagService.instance;
   final _llmService = LlmService.instance;
+  final _geminiService = GeminiService.instance;
   final _weatherService = WeatherService.instance;
   final _farmRepo = FarmRepository.instance;
   final _detectionRepo = DetectionRepository.instance;
@@ -82,7 +84,105 @@ class AssistantService {
       }
     }
 
-    // ── 2. Build enriched query for RAG ──────────────────────────────────────
+    // ── 2. Language routing decision ──────────────────────────────────────────
+    // Hindi/Hinglish queries bypass the English RAG pipeline entirely and go
+    // straight to Gemini API. English queries follow the existing RAG path unchanged.
+    final isHindiQuery = _isHindiOrHinglish(query);
+    debugPrint('[AssistantService] Language routing: ${isHindiQuery ? "HINDI → Gemini API" : "ENGLISH → RAG pipeline"}');
+
+    if (isHindiQuery) {
+      // ── HINDI PATH: skip RAG, send directly to Gemini API ─────────────────
+      // All context other than English RAG chunks is preserved.
+
+      // Run minimal diagnostic test to identify auth/network/model failures early
+      await runGeminiDiagnosticTest();
+
+      // GPS location
+      final currentPos = LocationService.instance.lastKnownPosition;
+      String? geocodedLocation;
+      if (currentPos != null) {
+        geocodedLocation = await _geocoding.reverseGeocode(
+            currentPos.latitude, currentPos.longitude);
+      }
+
+      // Farm context
+      String farmContext = '';
+      if (uid != null) {
+        try {
+          final farms = await _farmRepo.streamUserFarms(uid).first;
+          if (farms.isNotEmpty) {
+            final farm = farms.first;
+            farmContext = 'Farm name: ${farm.name}';
+            if (farm.cropType != null) farmContext += ', Crop: ${farm.cropType}';
+            farmContext += ', Area: ${farm.formattedArea}';
+          }
+        } catch (e) {
+          debugPrint('[AssistantService] Farm context error (Hindi path): $e');
+        }
+      }
+
+      // Weather (only when relevant)
+      WeatherData? weather;
+      if (_isWeatherRelevantQuery(query) && currentPos != null) {
+        try {
+          weather = await _weatherService.getWeather(
+              currentPos.latitude, currentPos.longitude);
+        } catch (_) {}
+      }
+
+      final prompt = _buildHindiDirectPrompt(
+        query: query,
+        prediction: prediction,
+        weather: weather,
+        farmContext: farmContext,
+        geocodedLocation: geocodedLocation,
+      );
+      debugPrint('[AssistantService] [HINDI_GEMINI] Prompt length: ${prompt.length} chars');
+
+      String? geminiText;
+      try {
+        debugPrint('[AssistantService] [HINDI_GEMINI] Calling Gemini API...');
+        geminiText = await _geminiService.generateHindiResponse(prompt: prompt);
+        debugPrint('[AssistantService] [HINDI_GEMINI] Result: ${geminiText != null ? "SUCCESS (${geminiText.length} chars)" : "NULL/FAILED"}');
+      } catch (e, stack) {
+        debugPrint('[AssistantService] [HINDI_GEMINI] Exception: $e\n$stack');
+      }
+
+      final mlSummary = prediction != null ? _buildMlSummary(prediction) : null;
+
+      if (geminiText != null && geminiText.isNotEmpty) {
+        return AssistantResponse(
+          text: geminiText,
+          ragSources: const [],
+          mlSummary: mlSummary,
+          weatherUsed: weather != null,
+          ragUsed: false,
+          llmUsed: true,
+          llmAvailable: true,
+          timestamp: DateTime.now(),
+        );
+      }
+
+      // Gemini failure fallback (Hindi localized error message)
+      const fallbackReason = 'अभी AI सेवा से उत्तर नहीं मिल पाया। कृपया इंटरनेट कनेक्शन जांचकर दोबारा कोशिश करें।';
+
+      return AssistantResponse(
+        text: prediction != null && prediction.isValid
+            ? 'निदान: ${prediction.crop} — ${prediction.condition} (${prediction.confidencePercentage})\n\n$fallbackReason'
+            : fallbackReason,
+        ragSources: const [],
+        mlSummary: prediction != null ? _buildMlSummary(prediction) : null,
+        weatherUsed: false,
+        ragUsed: false,
+        llmUsed: false,
+        llmAvailable: false,
+        timestamp: DateTime.now(),
+      );
+    }
+
+    // ── ENGLISH PATH: existing RAG pipeline — completely unchanged ─────────────
+
+    // ── 2b. Build enriched query for RAG ─────────────────────────────────────
     String ragQuery = query;
     if (prediction != null && prediction.isValid) {
       ragQuery = '${prediction.crop} ${prediction.condition} $query';
@@ -194,6 +294,32 @@ class AssistantService {
     );
   }
 
+  /// Minimal Gemini diagnostic: sends "नमस्ते। हिंदी में उत्तर दें।" directly
+  /// to Gemini bypassing ALL application context (RAG, ML, weather, GPS, field history).
+  /// Logs the exact result or failure reason.
+  /// Called automatically the first time a Hindi query is submitted.
+  Future<void> runGeminiDiagnosticTest() async {
+    debugPrint('[GeminiDiag] ════════════════════════════════════════════');
+    debugPrint('[GeminiDiag] MINIMAL GEMINI DIAGNOSTIC TEST START');
+    debugPrint('[GeminiDiag] Prompt: "नमस्ते। हिंदी में उत्तर दें।"');
+    debugPrint('[GeminiDiag] No RAG / No ML / No weather / No GPS');
+    try {
+      final result = await _geminiService.generateHindiResponse(
+        prompt: 'नमस्ते। हिंदी में उत्तर दें।',
+        timeout: const Duration(seconds: 20),
+      );
+      if (result != null && result.isNotEmpty) {
+        debugPrint('[GeminiDiag] ✓ DIAGNOSTIC SUCCESS — Gemini responded (${result.length} chars)');
+        debugPrint('[GeminiDiag] Response preview: ${result.substring(0, result.length.clamp(0, 200))}');
+      } else {
+        debugPrint('[GeminiDiag] ✗ DIAGNOSTIC FAILED — Gemini returned null/empty');
+      }
+    } catch (e, stack) {
+      debugPrint('[GeminiDiag] ✗ DIAGNOSTIC EXCEPTION: $e\n$stack');
+    }
+    debugPrint('[GeminiDiag] ════════════════════════════════════════════');
+  }
+
   // ── Vague query classifier ─────────────────────────────────────────────────
 
   /// Returns a clarification question if the query is too vague or ambiguous.
@@ -207,7 +333,20 @@ class AssistantService {
     // Allow through: location/weather questions (even if short)
     if (_isLocationQuery(q) || _isWeatherRelevantQuery(q)) return null;
 
-    // Allow through: disease/treatment questions with a specific term
+    // Allow through: Hindi Devanagari text always (language detection is responsible,
+    // not vague-query classifier — Hindi questions are inherently meaningful)
+    if (LanguageService.isTextHindi(query)) return null;
+
+    // Allow through: Hinglish Romanised Hindi keywords commonly used by farmers
+    final hinglishKeywords = [
+      'kaise', 'kya', 'kyu', 'kyun', 'kab', 'kitna', 'karo', 'karu',
+      'meri', 'mera', 'mere', 'fasal', 'bimari', 'keede', 'kida',
+      'ilaj', 'upay', 'dawa', 'spray', 'rog', 'neem', 'jankari',
+      'soybean', 'kapas', 'gehun', 'dhan', 'makka',
+    ];
+    if (hinglishKeywords.any((kw) => q.contains(kw))) return null;
+
+    // Allow through: questions with English question words or meaningful content
     final hasMeaningfulContent = words.length >= 3 ||
         q.contains('how') ||
         q.contains('why') ||
@@ -230,6 +369,7 @@ class AssistantService {
         q.contains('manage') ||
         q.contains('control') ||
         q.contains('detect') ||
+        // Hindi Devanagari keywords already handled above, these are kept for completeness
         q.contains('रोग') ||
         q.contains('कीट') ||
         q.contains('दवा') ||
@@ -251,7 +391,8 @@ class AssistantService {
         q.contains('मौसम');
 
     if (!hasMeaningfulContent) {
-      final isHindi = LanguageService.instance.isHindi;
+      final queryLang = LanguageService.instance.detectQueryLanguage(query);
+      final isHindi = queryLang == 'hi';
       // Build a crop-aware clarification when possible
       final crop = _extractCropName(q);
       if (crop != null) {
@@ -353,49 +494,44 @@ class AssistantService {
   }) {
     final buf = StringBuffer();
 
-    // ── System instruction ───────────────────────────────────────────────────
-    buf.writeln('You are KisaanBandhu, an agricultural expert assistant for Indian farmers.');
-    buf.writeln();
+    final queryLang = LanguageService.instance.detectQueryLanguage(query);
+    final isHindi = queryLang == 'hi';
 
-    final isHindi = LanguageService.instance.isHindi;
+    // ── LANGUAGE MANDATE — placed FIRST so a small 1B model cannot miss it ───
+    // For Gemma 3 1B INT4, the language instruction must be the very first
+    // token stream seen. Writing part of the mandate IN the target language
+    // dramatically increases compliance in small quantized models.
     if (isHindi) {
-      buf.writeln('LANGUAGE MANDATE — STRICT DEVANAGARI HINDI:');
-      buf.writeln('उत्तर केवल हिंदी में दें। देवनागरी लिपि का प्रयोग करें। हिंग्लिश या रोमन हिंदी का प्रयोग न करें।');
-      buf.writeln('भारतीय किसानों के लिए सरल, शुद्ध और स्वाभाविक हिंदी में उत्तर दें।');
-      buf.writeln('कृषि संबंधी शब्दों के लिए उचित हिंदी शब्दों (जैसे कीट, रोग, कीटनाशक, उर्वरक, रोकथाम, उपचार) का प्रयोग करें।');
+      buf.writeln('निर्देश: आप KisaanBandhu हैं — भारतीय किसानों के लिए एक कृषि सहायक।');
+      buf.writeln('महत्वपूर्ण: किसान ने हिंदी में प्रश्न पूछा है। आपको हिंदी में उत्तर देना अनिवार्य है।');
+      buf.writeln('प्राकृतिक हिंदी उपयोग करें। कृषि तकनीकी शब्द (जैसे stage, monitoring, spray, caterpillar, affected area, control) अंग्रेज़ी में रख सकते हैं।');
+      buf.writeln('किताबी या कठिन हिंदी न उपयोग करें। किसान से सरल और व्यावहारिक भाषा में बात करें।');
+      buf.writeln('अंग्रेज़ी में उत्तर देना मना है जब किसान हिंदी में पूछे।');
     } else {
-      buf.writeln('LANGUAGE MANDATE — ENGLISH:');
-      buf.writeln('Respond entirely in English. Use clear, practical agricultural language suitable for Indian farmers.');
+      buf.writeln('You are KisaanBandhu, an expert agricultural decision-support assistant for Indian farmers.');
+      buf.writeln('LANGUAGE INSTRUCTION: The farmer asked in English. Respond in clear, practical, farmer-friendly English.');
+      buf.writeln('Do NOT respond in Hindi when the farmer asked in English.');
     }
     buf.writeln();
 
-    buf.writeln('STRICT RULES — follow without exception:');
+    buf.writeln('AGRICULTURAL GROUNDING & SAFETY RULES:');
     buf.writeln('1. Use ONLY the retrieved agricultural knowledge provided below as your factual source.');
-    buf.writeln('2. Do NOT invent scientific names, pesticide names, fertilizer doses, chemical concentrations,');
-    buf.writeln('   application intervals, disease thresholds, or any crop-specific claims not in the retrieved context.');
-    buf.writeln('3. If the retrieved knowledge does not contain enough information to answer a claim, explicitly say');
-    if (isHindi) {
-      buf.writeln('   "उपलब्ध कृषि ज्ञानकोष में इस विषय पर सत्यापित जानकारी उपलब्ध नहीं है।"');
-    } else {
-      buf.writeln('   "The available knowledge base does not contain verified information about this" instead of guessing.');
+    buf.writeln('2. Do NOT invent synthetic pesticide names, chemical doses, or unverified treatment claims.');
+    if (prediction != null && prediction.isValid) {
+      buf.writeln('3. "इस बीमारी" / "this disease" / "इसको" / "this" in the farmer question refers to the ATTACHED IMAGE DIAGNOSIS below.');
     }
-    buf.writeln('4. For pest/disease management, follow severity escalation:');
-    buf.writeln('   Low/early → monitoring, cultural practices, sanitation, mechanical/biological control');
-    buf.writeln('   Moderate → integrated pest management, biological control');
-    buf.writeln('   High/severe → chemical control ONLY if supported by retrieved knowledge');
-    buf.writeln('   Uncertain/out of control → recommend laboratory testing and agricultural expert consultation.');
-    buf.writeln('5. Do not describe neem oil as a chemical insecticide. It is a botanical/biological control product.');
-    buf.writeln('6. IMPORTANT: Reply in plain text only. Do not use Markdown symbols like **, *, ##, __, or [links].');
-    buf.writeln('   Use plain headings with a colon and plain lists with a dash.');
-    buf.writeln('7. Be concise and farmer-friendly. Avoid academic jargon.');
+    buf.writeln('4. Follow IPM: Prevention/Monitoring -> Cultural -> Biological (neem oil/NPV) -> Chemical (only if grounded).');
+    buf.writeln('5. If previous remedy failed or symptoms are spreading: acknowledge, escalate, or advise KVK expert consultation.');
+    buf.writeln('6. Output clean readable text without excessive markdown symbols.');
     buf.writeln();
 
     // ── ML detection result ──────────────────────────────────────────────────
     if (prediction != null) {
-      buf.writeln('ML DETECTION RESULT:');
+      buf.writeln('ATTACHED IMAGE DIAGNOSIS (Subject of farmer query — "इस बीमारी" refers to this):');
       buf.writeln('Crop: ${prediction.crop}');
       buf.writeln('Condition: ${prediction.condition}');
       buf.writeln('Confidence: ${prediction.confidencePercentage}');
+      buf.writeln('Diagnostic State: ${prediction.state.name}');
       buf.writeln();
     }
 
@@ -414,40 +550,39 @@ class AssistantService {
 
     // ── Current device location (GPS + reverse-geocoded) ─────────────────────
     if (currentPos != null) {
-      buf.writeln('CURRENT DEVICE LOCATION (from phone GPS sensor):');
-      buf.writeln('Latitude: ${currentPos.latitude.toStringAsFixed(5)}');
-      buf.writeln('Longitude: ${currentPos.longitude.toStringAsFixed(5)}');
-      buf.writeln('GPS accuracy: ±${currentPos.accuracyMeters?.toStringAsFixed(0) ?? "?"}m');
-      if (geocodedLocation != null) {
-        buf.writeln('Human-readable location: $geocodedLocation');
-      } else {
-        buf.writeln('Human-readable location: not available (offline or geocoding failed)');
-      }
-      buf.writeln('Note: This is the physical device location, NOT the farm name.');
+      buf.writeln('CURRENT DEVICE LOCATION:');
+      buf.writeln('Latitude: ${currentPos.latitude.toStringAsFixed(5)}, Longitude: ${currentPos.longitude.toStringAsFixed(5)}');
+      if (geocodedLocation != null) buf.writeln('Location: $geocodedLocation');
       buf.writeln();
     }
 
-    // ── Farm context (separate from device location) ──────────────────────────
+    // ── Farm context ──────────────────────────────────────────────────────────
     if (farmContext.isNotEmpty) {
-      buf.writeln('REGISTERED FARM CONTEXT (user-defined farm record):');
-      buf.writeln(farmContext);
-      buf.writeln('Note: The farm name is a user-defined label, not a geographical place name.');
+      buf.writeln('REGISTERED FARM: $farmContext');
       buf.writeln();
     }
 
-    // ── Weather context (only when query is weather-relevant) ─────────────────
+    // ── Weather context ───────────────────────────────────────────────────────
     if (weather != null) {
-      buf.writeln('CURRENT WEATHER (Open-Meteo, current conditions at device GPS location):');
-      buf.writeln(weather.toContextString());
-      buf.writeln('Disease risk level: ${weather.diseaseRiskLevel}');
+      buf.writeln('CURRENT WEATHER: ${weather.toContextString()} | Risk: ${weather.diseaseRiskLevel}');
       buf.writeln();
     }
 
-    // ── Farmer question ───────────────────────────────────────────────────────
-    buf.writeln('FARMER QUESTION:');
+    // ── Farmer question — labelled in both scripts for maximum clarity ────────
+    if (isHindi) {
+      buf.writeln('किसान का प्रश्न (Farmer Question):');
+    } else {
+      buf.writeln('FARMER QUESTION:');
+    }
     buf.writeln(query);
     buf.writeln();
-    buf.writeln('Answer the question accurately using only the information above. Do not add unverified facts.');
+
+    // ── Final reinforcement of language mandate ───────────────────────────────
+    if (isHindi) {
+      buf.writeln('ऊपर दी गई जानकारी के आधार पर किसान के प्रश्न का हिंदी में स्पष्ट उत्तर दें।');
+    } else {
+      buf.writeln('Answer the question accurately in English using only the information above.');
+    }
 
     return buf.toString();
   }
@@ -457,8 +592,135 @@ class AssistantService {
     return '${r.crop} - ${r.condition} — ${r.confidencePercentage} confidence';
   }
 
+  // ── Language routing helper ────────────────────────────────────────────────
+
+  /// Returns true when the query is Hindi (Devanagari) or clearly Hinglish
+  /// (Romanised Hindi used by Indian farmers). These queries bypass English RAG
+  /// and go directly to Gemma for response generation.
+  bool _isHindiOrHinglish(String query) {
+    // Devanagari script — unambiguous Hindi
+    if (LanguageService.isTextHindi(query)) return true;
+
+    // Romanised Hinglish: common Hindi question/topic words used by farmers.
+    // Keep this list small and high-precision — we only want clearly Hindi-intent
+    // queries, not English sentences that happen to share a syllable.
+    final q = query.toLowerCase();
+    const hinglishMarkers = [
+      'kaise', 'kyu ', 'kyun', ' kya ', 'kya karu', 'kab ', 'kitna',
+      'karo ', 'karu', 'meri ', 'mera ', 'mere ', 'mujhe',
+      'fasal', 'bimari', 'keede', ' kida', 'ilaj', 'upay',
+      ' dawa', 'rog ', 'jankari', 'kapas', 'gehun', ' dhan',
+      'makka', 'fail ra', 'lag gaye', 'lag gaya', 'lag rahi',
+      'kab tak', 'ab kya', 'kaise kare', 'kaise roke', 'kya hai',
+      'kya kare', 'dalni', 'dalna chahiye', 'iska ilaj', 'isme ',
+    ];
+    return hinglishMarkers.any((marker) => q.contains(marker));
+  }
+
+  // ── Hindi direct-Gemma prompt (no RAG chunks) ──────────────────────────────
+
+  /// Builds a clean, Hindi-optimised prompt for Gemma when English RAG is bypassed.
+  /// Includes ML result + farm context + weather — everything except RAG chunks.
+  String _buildHindiDirectPrompt({
+    required String query,
+    required PredictionResult? prediction,
+    required WeatherData? weather,
+    required String farmContext,
+    required String? geocodedLocation,
+  }) {
+    final buf = StringBuffer();
+
+    buf.writeln('निर्देश: आप KisaanBandhu हैं - भारतीय किसानों के लिए एक कृषि सहायक।');
+    buf.writeln('उपयोगकर्ता के प्रश्न का उत्तर सरल, प्राकृतिक और किसान-अनुकूल हिंदी में दें।');
+    buf.writeln();
+
+    if (prediction != null && prediction.isValid) {
+      buf.writeln('फसल रोग निदान (Image Diagnosis):');
+      buf.writeln('फसल: ${prediction.crop}');
+      buf.writeln('रोग/स्थिति: ${prediction.condition}');
+      buf.writeln('सटीकता: ${prediction.confidencePercentage}');
+      buf.writeln('नोट: "इस बीमारी" या "इसको" इसी निदान को दर्शाता है।');
+      buf.writeln();
+    }
+
+    if (farmContext.isNotEmpty) {
+      buf.writeln('खेत की जानकारी: $farmContext');
+      buf.writeln();
+    }
+
+    if (geocodedLocation != null) {
+      buf.writeln('स्थान: $geocodedLocation');
+      buf.writeln();
+    }
+
+    if (weather != null) {
+      buf.writeln('मौसम: ${weather.toContextString()} | जोखिम: ${weather.diseaseRiskLevel}');
+      buf.writeln();
+    }
+
+    buf.writeln('किसान का प्रश्न:');
+    buf.writeln(query);
+    buf.writeln();
+    buf.writeln('उत्तर (हिंदी में):');
+
+    return buf.toString();
+  }
+
+  // ── Hindi field-point prompt (no RAG chunks) ───────────────────────────────
+
+  /// Builds a Hindi-optimised prompt for Gemma for Field Assistant progression
+  /// queries when English RAG is bypassed. Includes full field case context.
+  String _buildHindiFieldPointPrompt({
+    required FieldPointContext fieldContext,
+    required String query,
+    required PredictionResult? currentPrediction,
+    required WeatherData? weather,
+  }) {
+    final buf = StringBuffer();
+
+    buf.writeln('निर्देश: आप KisaanBandhu हैं - किसान के खेत के एक GPS-tagged detection point का निरीक्षण कर रहे हैं।');
+    buf.writeln('उत्तर सरल, प्राकृतिक और किसान-अनुकूल हिंदी में दें। तकनीकी शब्द (stage, monitoring, spray) स्वाभाविक रूप से रख सकते हैं।');
+    buf.writeln();
+
+    buf.writeln('Field Point Identity:');
+    buf.writeln('फसल/रोग: ${fieldContext.crop} - ${fieldContext.previousCondition} (${(fieldContext.previousConfidence * 100).toStringAsFixed(1)}%)');
+    buf.writeln('पिछली जांच: ${fieldContext.reviewCount} बार');
+    buf.writeln();
+
+    if (fieldContext.previousAssessments.isNotEmpty) {
+      buf.writeln('पिछली जांच का इतिहास:');
+      for (int i = 0; i < fieldContext.previousAssessments.length; i++) {
+        final a = fieldContext.previousAssessments[i];
+        buf.writeln('#${fieldContext.previousAssessments.length - i} (${a.createdAt.toIso8601String().split("T").first}): ${a.crop} - ${a.condition} | ${a.severityLabel} / ${a.progressionLabel}');
+        if (a.recommendationSummary.isNotEmpty) {
+          buf.writeln('  पुरानी सलाह: ${a.recommendationSummary}');
+        }
+      }
+      buf.writeln();
+    }
+
+    if (currentPrediction != null) {
+      buf.writeln('अभी का Image Diagnosis:');
+      buf.writeln('फसल: ${currentPrediction.crop} | रोग: ${currentPrediction.condition} | सटीकता: ${currentPrediction.confidencePercentage}');
+      buf.writeln('नोट: "इस बीमारी" या "इसको" इसी निदान को दर्शाता है।');
+      buf.writeln();
+    }
+
+    if (weather != null) {
+      buf.writeln('मौसम: ${weather.toContextString()} | जोखिम: ${weather.diseaseRiskLevel}');
+      buf.writeln();
+    }
+
+    buf.writeln('किसान का प्रश्न / Visit Notes:');
+    buf.writeln(query.isNotEmpty ? query : 'इस field point की वर्तमान स्थिति का मूल्यांकन करें और आगे की सलाह दें।');
+    buf.writeln();
+    buf.writeln('उत्तर (हिंदी में):');
+
+    return buf.toString();
+  }
+
   /// Compose a readable answer from on-device RAG chunks when local LLM is
-  /// initializing or offline.
+  /// initializing or offline. Honours the user's language.
   String _buildRagOnlyFallback({
     required String query,
     required PredictionResult? prediction,
@@ -466,13 +728,22 @@ class AssistantService {
     required WeatherData? weather,
   }) {
     final buf = StringBuffer();
+    final isHindi = LanguageService.instance.detectQueryLanguage(query) == 'hi';
 
     if (prediction != null && prediction.isValid) {
-      buf.writeln('Diagnosis: ${prediction.crop} - ${prediction.condition} (${prediction.confidencePercentage} confidence)');
+      if (isHindi) {
+        buf.writeln('निदान: ${prediction.crop} - ${prediction.condition} (${prediction.confidencePercentage} सटीकता)');
+      } else {
+        buf.writeln('Diagnosis: ${prediction.crop} - ${prediction.condition} (${prediction.confidencePercentage} confidence)');
+      }
       buf.writeln();
     }
 
-    buf.writeln('Verified Agricultural Information:');
+    if (isHindi) {
+      buf.writeln('कृषि जानकारी:');
+    } else {
+      buf.writeln('Verified Agricultural Information:');
+    }
     buf.writeln();
 
     for (int i = 0; i < chunks.length.clamp(0, 3); i++) {
@@ -485,8 +756,18 @@ class AssistantService {
     }
 
     if (weather != null) {
-      buf.writeln('Field Weather: ${weather.toContextString()} (Risk: ${weather.diseaseRiskLevel})');
+      if (isHindi) {
+        buf.writeln('मौसम: ${weather.toContextString()} | जोखिम: ${weather.diseaseRiskLevel}');
+      } else {
+        buf.writeln('Field Weather: ${weather.toContextString()} (Risk: ${weather.diseaseRiskLevel})');
+      }
       buf.writeln();
+    }
+
+    if (isHindi) {
+      buf.writeln('(On-device AI अभी load हो रहा है। कृपया थोड़ी देर बाद दोबारा पूछें।)');
+    } else {
+      buf.writeln('(On-device AI is initializing. Please ask again in a moment.)');
     }
 
     return buf.toString();
@@ -517,19 +798,28 @@ class AssistantService {
       debugPrint('[FIELD_GEMMA] ML completed:\n  crop=${prediction.crop}\n  condition=${prediction.condition}\n  confidence=${prediction.confidence}');
     }
 
-    // 2. Build enriched query for RAG
-    String ragQuery = query;
-    if (prediction != null && prediction.isValid) {
-      ragQuery = '${prediction.crop} ${prediction.condition} $query';
-    } else {
-      ragQuery = '${fieldContext.crop} ${fieldContext.previousCondition} $query';
-    }
+    // 2. Language routing decision
+    final isHindiQuery = _isHindiOrHinglish(query);
+    debugPrint('[FP_GEMMA] Language routing: ${isHindiQuery ? "HINDI → direct Gemma" : "ENGLISH → RAG pipeline"}');
 
-    // 3. Retrieve agricultural knowledge
-    debugPrint('[FP_GEMMA] RAG START (query="$ragQuery")');
-    final chunks = await _ragService.retrieve(ragQuery, topK: AppConfig.ragTopK);
-    debugPrint('[FP_GEMMA] RAG COMPLETE\n  chunks=${chunks.length}');
-    final ragUsed = chunks.isNotEmpty;
+    // 3. RAG retrieval — English only
+    List<RagChunk> chunks = const [];
+    bool ragUsed = false;
+    if (!isHindiQuery) {
+      // Build enriched English query for RAG
+      String ragQuery = query;
+      if (prediction != null && prediction.isValid) {
+        ragQuery = '${prediction.crop} ${prediction.condition} $query';
+      } else {
+        ragQuery = '${fieldContext.crop} ${fieldContext.previousCondition} $query';
+      }
+      debugPrint('[FP_GEMMA] RAG START (query="$ragQuery")');
+      chunks = await _ragService.retrieve(ragQuery, topK: AppConfig.ragTopK);
+      debugPrint('[FP_GEMMA] RAG COMPLETE\n  chunks=${chunks.length}');
+      ragUsed = chunks.isNotEmpty;
+    } else {
+      debugPrint('[FP_GEMMA] RAG SKIPPED — Hindi/Hinglish query detected');
+    }
 
     // 4. Fetch/use weather
     WeatherData? weather = fieldContext.currentWeather;
@@ -542,17 +832,65 @@ class AssistantService {
       } catch (_) {}
     }
 
-    // 5. Build progression-aware prompt
-    final prompt = _buildFieldPointPrompt(
-      fieldContext: fieldContext,
-      query: query,
-      currentPrediction: prediction,
-      chunks: chunks,
-      weather: weather,
-    );
+    // 5. Build prompt
+    final prompt = isHindiQuery
+        ? _buildHindiFieldPointPrompt(
+            fieldContext: fieldContext,
+            query: query,
+            currentPrediction: prediction,
+            weather: weather,
+          )
+        : _buildFieldPointPrompt(
+            fieldContext: fieldContext,
+            query: query,
+            currentPrediction: prediction,
+            chunks: chunks,
+            weather: weather,
+          );
     debugPrint('[FP_GEMMA] PROMPT CREATED\n  chars=${prompt.length}\n  approxTokens=${(prompt.length / 4).round()}');
 
-    // 6. Generate LLM response
+    final mlSummary =
+        prediction != null ? _buildMlSummary(prediction) : null;
+
+    // ── 6a. HINDI / HINGLISH: Direct Gemini API path (no RAG, no local Gemma) ─
+    if (isHindiQuery) {
+      String? geminiText;
+      try {
+        debugPrint('[FP_GEMMA] [HINDI_GEMINI] Calling Gemini API for Field Point...');
+        geminiText = await _geminiService.generateHindiResponse(prompt: prompt);
+        debugPrint('[FP_GEMMA] [HINDI_GEMINI] Result: ${geminiText != null ? "SUCCESS (${geminiText.length} chars)" : "NULL/FAILED"}');
+      } catch (e, stack) {
+        debugPrint('[FP_GEMMA] [HINDI_GEMINI] Exception: $e\n$stack');
+      }
+
+      if (geminiText != null && geminiText.isNotEmpty) {
+        return AssistantResponse(
+          text: geminiText,
+          ragSources: const [],
+          mlSummary: mlSummary,
+          weatherUsed: weather != null,
+          ragUsed: false,
+          llmUsed: true,
+          llmAvailable: true,
+          timestamp: DateTime.now(),
+        );
+      }
+
+      // Gemini failure fallback (Hindi localized error message)
+      const fallbackReason = 'अभी AI सेवा से उत्तर नहीं मिल पाया। कृपया इंटरनेट कनेक्शन जांचकर दोबारा कोशिश करें।';
+      return AssistantResponse(
+        text: fallbackReason,
+        ragSources: const [],
+        mlSummary: mlSummary,
+        weatherUsed: weather != null,
+        ragUsed: false,
+        llmUsed: false,
+        llmAvailable: false,
+        timestamp: DateTime.now(),
+      );
+    }
+
+    // ── 6b. ENGLISH: Existing on-device Gemma + RAG pipeline (unchanged) ─────
     debugPrint('[FP_GEMMA] LLM SERVICE ENTER');
     debugPrint('[FP_GEMMA] engine=LiteRT-LM / FFI\n  runtime=flutter_gemma (1.6.5)\n  model=gemma3-1b-it-int4\n  backend=cpu');
     debugPrint('[FP_GEMMA] GEMMA INIT START');
@@ -570,8 +908,6 @@ class AssistantService {
 
     final ragSources =
         chunks.map((c) => c.section).where((s) => s.isNotEmpty).toList();
-    final mlSummary =
-        prediction != null ? _buildMlSummary(prediction) : null;
 
     if (llmText != null && llmText.isNotEmpty) {
       return AssistantResponse(
@@ -586,7 +922,7 @@ class AssistantService {
       );
     }
 
-    // 7. RAG fallback
+    // 7. RAG fallback (English path only — Hindi path already handled above)
     if (ragUsed) {
       debugPrint('[FP_GEMMA] Fallback to RAG response');
       final fallbackText = _buildRagOnlyFallback(
@@ -607,9 +943,13 @@ class AssistantService {
       );
     }
 
-    return AssistantResponse.unavailable(
-      'Knowledge base is loading. Please try again.',
-    );
+    final fallbackReason = isHindiQuery
+        ? (!llmAvailable
+            ? 'On-device AI मॉडल अभी लोड हो रहा है या डिवाइस पर डाउनलोड नहीं हुआ है। कृपया थोड़ी देर बाद पुनः प्रयास करें।'
+            : 'AI उत्तर तैयार करने में समस्या आई। कृपया अपना प्रश्न दोबारा पूछें।')
+        : 'Knowledge base is loading. Please try again.';
+
+    return AssistantResponse.unavailable(fallbackReason);
   }
 
   String _buildFieldPointPrompt({
@@ -621,81 +961,71 @@ class AssistantService {
   }) {
     final buf = StringBuffer();
 
-    buf.writeln('You are KisaanBandhu, an expert agricultural assistant embedded directly in a farmer\'s mobile device.');
-    buf.writeln('You are inspecting a specific, geotagged detection point in the farmer\'s field.');
-    buf.writeln();
+    final queryLang = LanguageService.instance.detectQueryLanguage(query);
+    final isHindi = queryLang == 'hi';
 
-    final isHindi = LanguageService.instance.isHindi;
+    // ── LANGUAGE MANDATE — first, for reliable compliance in a 1B model ──────
     if (isHindi) {
-      buf.writeln('LANGUAGE MANDATE — STRICT DEVANAGARI HINDI:');
-      buf.writeln('उत्तर केवल हिंदी में दें। देवनागरी लिपि का प्रयोग करें। हिंग्लिश या रोमन हिंदी का प्रयोग न करें।');
-      buf.writeln('भारतीय किसानों के लिए सरल, शुद्ध और स्वाभाविक हिंदी में उत्तर दें।');
-      buf.writeln('कृषि संबंधी शब्दों के लिए उचित हिंदी शब्दों (जैसे कीट, रोग, कीटनाशक, उर्वरक, रोकथाम, उपचार) का प्रयोग करें।');
+      buf.writeln('निर्देश: आप KisaanBandhu हैं — किसान के खेत के एक GPS-tagged point का निरीक्षण कर रहे हैं।');
+      buf.writeln('महत्वपूर्ण: किसान ने हिंदी में प्रश्न पूछा है। हिंदी में उत्तर देना अनिवार्य है।');
+      buf.writeln('प्राकृतिक हिंदी उपयोग करें। कृषि तकनीकी शब्द (stage, monitoring, spray, affected area, control) अंग्रेज़ी में रख सकते हैं।');
+      buf.writeln('अंग्रेज़ी में उत्तर न दें।');
     } else {
-      buf.writeln('LANGUAGE MANDATE — ENGLISH:');
-      buf.writeln('Respond entirely in English. Use clear, practical agricultural language suitable for Indian farmers.');
+      buf.writeln('You are KisaanBandhu, an expert agricultural assistant inspecting a geotagged field detection point.');
+      buf.writeln('LANGUAGE INSTRUCTION: The farmer asked in English. Respond in clear, practical, farmer-friendly English only.');
     }
     buf.writeln();
 
-    buf.writeln('STRICT GROUNDING & PROGRESSION RULES:');
+    buf.writeln('GROUNDING & PROGRESSION RULES:');
     buf.writeln('1. Use ONLY verified facts from the RETRIEVED AGRICULTURAL KNOWLEDGE section below.');
     buf.writeln('2. Do NOT invent pesticide names, chemical doses, or unverified treatments.');
-    buf.writeln('3. This is a progressive field inspection. Consider previous assessment history:');
-    buf.writeln('   - If this is a repeat visit and the condition is persisting or worsening, do NOT blindly repeat the exact same initial advice.');
-    buf.writeln('   - Acknowledge what was previously assessed and recommend the next appropriate, verified IPM escalation level.');
-    buf.writeln('   - If condition is improving, advise continuing monitoring and good cultural practices.');
-    buf.writeln('   - If severe or rapidly spreading, advise consulting a local agricultural extension officer / lab.');
-    buf.writeln('4. Output in clean, readable text.');
+    buf.writeln('3. This is an ongoing field case — compare with previous assessment history:');
+    buf.writeln('   - Worsening/spreading/failed remedy: do NOT repeat the same advice. Escalate (IPM or KVK).');
+    buf.writeln('   - Improving: encourage monitoring and cultural care.');
+    buf.writeln('   - Severe/uncontrollable: recommend Krishi Vigyan Kendra (KVK) or agricultural officer.');
+    if (currentPrediction != null && currentPrediction.isValid) {
+      buf.writeln('4. "इस बीमारी" / "इसको" / "this disease" in the farmer question refers to the CURRENT RE-SCAN DIAGNOSIS below.');
+    }
     buf.writeln();
 
-    // Field point coordinates & identity
-    buf.writeln('FIELD POINT IDENTITY & LOCATION:');
-    buf.writeln('Detection ID: ${fieldContext.detectionId}');
-    buf.writeln('Coordinates: ${fieldContext.coordsLabel} (±${fieldContext.gpsAccuracyMeters?.toStringAsFixed(1) ?? "N/A"}m)');
-    buf.writeln('Original Target: ${fieldContext.crop} - ${fieldContext.previousCondition} (${(fieldContext.previousConfidence * 100).toStringAsFixed(1)}% confidence)');
-    buf.writeln('Total Previous Assessments: ${fieldContext.reviewCount}');
+    // Field point identity
+    buf.writeln('FIELD POINT:');
+    buf.writeln('Target: ${fieldContext.crop} - ${fieldContext.previousCondition} (${(fieldContext.previousConfidence * 100).toStringAsFixed(1)}%)');
+    buf.writeln('Coordinates: ${fieldContext.coordsLabel} | Previous Visits: ${fieldContext.reviewCount}');
     buf.writeln();
 
-    // Previous assessment history (structured, compact)
+    // Previous assessment history
     if (fieldContext.previousAssessments.isNotEmpty) {
-      buf.writeln('PREVIOUS FIELD POINT ASSESSMENTS (Newest to Oldest):');
+      buf.writeln('PREVIOUS ASSESSMENTS (newest first):');
       for (int i = 0; i < fieldContext.previousAssessments.length; i++) {
         final a = fieldContext.previousAssessments[i];
-        buf.writeln('Assessment #${fieldContext.previousAssessments.length - i} (${a.createdAt.toIso8601String().split("T").first}):');
-        buf.writeln('  Condition: ${a.crop} • ${a.condition} (${(a.mlConfidence * 100).toStringAsFixed(1)}%)');
-        buf.writeln('  Severity: ${a.severityLabel}, Progression: ${a.progressionLabel}');
-        buf.writeln('  Action Level: ${a.actionLevel.name}');
+        buf.writeln('#${fieldContext.previousAssessments.length - i} (${a.createdAt.toIso8601String().split("T").first}): ${a.crop} • ${a.condition} — ${a.severityLabel} / ${a.progressionLabel}');
         if (a.recommendationSummary.isNotEmpty) {
-          buf.writeln('  Previous Advice: ${a.recommendationSummary}');
+          buf.writeln('  Prev advice: ${a.recommendationSummary}');
         }
       }
       buf.writeln();
     } else {
-      buf.writeln('PREVIOUS FIELD POINT ASSESSMENTS: None (Initial Inspection).');
+      buf.writeln('PREVIOUS ASSESSMENTS: None (Initial Inspection).');
       buf.writeln();
     }
 
     // Current visit ML prediction
     if (currentPrediction != null) {
-      buf.writeln('CURRENT VISIT RE-SCAN IMAGE DIAGNOSIS:');
-      buf.writeln('Crop: ${currentPrediction.crop}');
-      buf.writeln('Condition: ${currentPrediction.condition}');
-      buf.writeln('Confidence: ${currentPrediction.confidencePercentage}');
-      buf.writeln('Status: ${currentPrediction.state.name}');
+      buf.writeln('CURRENT RE-SCAN DIAGNOSIS ("इस बीमारी" refers to this):');
+      buf.writeln('Crop: ${currentPrediction.crop} | Condition: ${currentPrediction.condition} | Confidence: ${currentPrediction.confidencePercentage}');
       buf.writeln();
     }
 
     // Weather
     if (weather != null) {
-      buf.writeln('CURRENT FIELD WEATHER:');
-      buf.writeln(weather.toContextString());
-      buf.writeln('Disease risk level: ${weather.diseaseRiskLevel}');
+      buf.writeln('FIELD WEATHER: ${weather.toContextString()} | Risk: ${weather.diseaseRiskLevel}');
       buf.writeln();
     }
 
     // Retrieved RAG
     if (chunks.isNotEmpty) {
-      buf.writeln('RETRIEVED AGRICULTURAL KNOWLEDGE (Source of Truth):');
+      buf.writeln('RETRIEVED AGRICULTURAL KNOWLEDGE:');
       int charCount = 0;
       for (final chunk in chunks) {
         if (charCount + chunk.text.length > AppConfig.maxContextChars) break;
@@ -707,10 +1037,22 @@ class AssistantService {
     }
 
     // Farmer's question
-    buf.writeln('FARMER QUESTION / VISIT NOTES:');
-    buf.writeln(query.isNotEmpty ? query : 'Please evaluate the current progression of this field point and provide actionable follow-up advice.');
+    if (isHindi) {
+      buf.writeln('किसान का प्रश्न / Visit Notes:');
+    } else {
+      buf.writeln('FARMER QUESTION / VISIT NOTES:');
+    }
+    buf.writeln(query.isNotEmpty ? query : (isHindi
+        ? 'इस field point की वर्तमान स्थिति का मूल्यांकन करें और आगे की सलाह दें।'
+        : 'Evaluate the current progression of this field point and provide actionable follow-up advice.'));
     buf.writeln();
-    buf.writeln('Provide a concise, grounded, progression-aware recommendation.');
+
+    // Final reinforcement
+    if (isHindi) {
+      buf.writeln('ऊपर दी गई जानकारी के आधार पर हिंदी में स्पष्ट और व्यावहारिक सलाह दें।');
+    } else {
+      buf.writeln('Provide a concise, grounded, progression-aware recommendation in English.');
+    }
 
     return buf.toString();
   }

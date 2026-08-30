@@ -1,12 +1,13 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../models/field_assessment.dart';
+import '../screens/assistant/models/chat_message.dart';
 
-/// Repository for structured field assessment history stored at:
+/// Repository for structured field assessment history and persistent field point conversation stored at:
 /// users/{uid}/detections/{detectionId}/assessments/{assessmentId}
+/// users/{uid}/detections/{detectionId}/messages/{messageId}
 ///
-/// Each assessment represents one inspection visit to a detection point.
-/// Assessments are the basis for progressive disease management reasoning.
+/// Ensures strict point-level data isolation and seamless conversation recovery across app restarts.
 class FieldAssessmentRepository {
   static final FieldAssessmentRepository _instance =
       FieldAssessmentRepository._internal();
@@ -26,6 +27,17 @@ class FieldAssessmentRepository {
         .collection('detections')
         .doc(detectionId)
         .collection('assessments');
+  }
+
+  /// Reference to the messages subcollection for a specific detection point.
+  CollectionReference<Map<String, dynamic>> _messagesRef(
+      String uid, String detectionId) {
+    return _db
+        .collection('users')
+        .doc(uid)
+        .collection('detections')
+        .doc(detectionId)
+        .collection('messages');
   }
 
   /// Saves a new assessment event, returns the generated document ID.
@@ -69,6 +81,36 @@ class FieldAssessmentRepository {
           .toList();
     } catch (e) {
       debugPrint('[FieldAssessmentRepo] Fetch error: $e');
+      return [];
+    }
+  }
+
+  /// Saves a chat message to the persistent field point conversation subcollection.
+  Future<void> saveChatMessage(
+      String uid, String detectionId, ChatMessage message) async {
+    try {
+      final col = _messagesRef(uid, detectionId);
+      final docRef = col.doc(message.id);
+      await docRef.set(message.toMap());
+      debugPrint('[FieldAssessmentRepo] Persisted message ${message.id} for point $detectionId');
+    } catch (e) {
+      debugPrint('[FieldAssessmentRepo] Message save warning: $e');
+    }
+  }
+
+  /// Fetches persistent chat messages for a detection point, ordered oldest to newest.
+  Future<List<ChatMessage>> fetchChatMessages(
+      String uid, String detectionId, {int limit = 60}) async {
+    try {
+      final snap = await _messagesRef(uid, detectionId)
+          .orderBy('timestamp', descending: false)
+          .limit(limit)
+          .get();
+      return snap.docs
+          .map((doc) => ChatMessage.fromMap(doc.data(), doc.id))
+          .toList();
+    } catch (e) {
+      debugPrint('[FieldAssessmentRepo] Fetch chat messages error: $e');
       return [];
     }
   }

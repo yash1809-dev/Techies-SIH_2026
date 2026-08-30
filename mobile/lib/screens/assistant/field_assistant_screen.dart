@@ -12,12 +12,17 @@ import '../../services/detection_repository.dart';
 import '../../services/field_assessment_repository.dart';
 import '../../services/language_service.dart';
 import '../../services/ml_inference_service.dart';
+import '../../services/voice_service.dart';
+import '../help_desk/help_desk_screen.dart';
 import 'models/chat_message.dart';
 
-/// Point-aware assistant screen opened directly from a Map detection marker.
+/// Point-aware persistent assistant screen anchored to a specific physical GPS coordinate.
 ///
-/// Anchored to a specific physical coordinate + detection point history.
-/// Performs progressive reassessment when new images/questions are submitted.
+/// Supports:
+/// - Full conversation persistence across app restarts (users/{uid}/detections/{detectionId}/messages)
+/// - Progressive reassessment when follow-up images and notes are submitted
+/// - Voice input (STT) & Voice output (TTS) with dual Hindi/English support
+/// - Seamless expert escalation to Help Desk
 class FieldAssistantScreen extends StatefulWidget {
   final FieldPointContext fieldContext;
   final List<File>? initialImages;
@@ -38,13 +43,16 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
   final _focusNode = FocusNode();
   final _imagePicker = ImagePicker();
   final _mlService = MLInferenceService();
+  final _voiceService = VoiceService.instance;
 
   final List<ChatMessage> _messages = [];
   bool _isResponding = false;
+  bool _isLoadingHistory = true;
   File? _attachedImage;
   PredictionResult? _pendingMlResult;
   bool _isRunningMl = false;
   String _statusText = 'Evaluating field point…';
+  bool _isListening = false;
 
   late FieldPointContext _currentContext;
 
@@ -52,10 +60,122 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
   void initState() {
     super.initState();
     _currentContext = widget.fieldContext;
-    _initSessionGreeting();
-    if (widget.initialImages != null && widget.initialImages!.isNotEmpty) {
-      _handleInitialImage(widget.initialImages!.first);
+    _voiceService.initialize();
+    _voiceService.isListeningNotifier.addListener(_onListeningChanged);
+    _loadPersistentHistory();
+  }
+
+  void _onListeningChanged() {
+    if (mounted) {
+      setState(() {
+        _isListening = _voiceService.isListening;
+      });
     }
+  }
+
+  @override
+  void dispose() {
+    _voiceService.isListeningNotifier.removeListener(_onListeningChanged);
+    _voiceService.stopSpeaking();
+    _voiceService.stopListening();
+    _textController.dispose();
+    _scrollController.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  /// Restores persistent chat history for this specific field point from Firestore.
+  Future<void> _loadPersistentHistory() async {
+    try {
+      final savedMessages = await FieldAssessmentRepository.instance.fetchChatMessages(
+        _currentContext.userId,
+        _currentContext.detectionId,
+      );
+
+      if (mounted) {
+        setState(() {
+          if (savedMessages.isNotEmpty) {
+            _messages.addAll(savedMessages);
+          } else {
+            _initSessionGreeting();
+          }
+          _isLoadingHistory = false;
+        });
+        _scrollToBottom();
+      }
+
+      if (widget.initialImages != null && widget.initialImages!.isNotEmpty) {
+        _handleInitialImage(widget.initialImages!.first);
+      }
+    } catch (e) {
+      debugPrint('[FieldAssistantScreen] History load warning: $e');
+      if (mounted) {
+        setState(() {
+          if (_messages.isEmpty) _initSessionGreeting();
+          _isLoadingHistory = false;
+        });
+      }
+    }
+  }
+
+  void _initSessionGreeting() {
+    final ctx = _currentContext;
+    final isFirst = ctx.isFirstVisit;
+    final isHindi = LanguageService.instance.isHindi;
+
+    String greeting;
+    if (isFirst) {
+      greeting = isHindi
+          ? '📍 **खेत निरीक्षण बिंदु**\n\n'
+              '• **स्थान**: `${ctx.coordsLabel}` (±${ctx.gpsAccuracyMeters?.toStringAsFixed(1) ?? "N/A"}m)\n'
+              '• **फसल व लक्षण**: ${ctx.crop} • ${ctx.previousCondition} (${(ctx.previousConfidence * 100).toStringAsFixed(1)}% सटीकता)\n\n'
+              'इस खेत बिंदु का मूल्यांकन शुरू करने के लिए नई तस्वीर लें या सवाल पूछें।'
+          : '📍 **Inspecting Field Point**\n\n'
+              '• **Location**: `${ctx.coordsLabel}` (±${ctx.gpsAccuracyMeters?.toStringAsFixed(1) ?? "N/A"}m)\n'
+              '• **Target**: ${ctx.crop} • ${ctx.previousCondition} (${(ctx.previousConfidence * 100).toStringAsFixed(1)}% confidence)\n\n'
+              'Take a fresh photo or ask a question to begin this field point assessment.';
+    } else {
+      final last = ctx.previousAssessments.first;
+      greeting = isHindi
+          ? '📍 **खेत बिंदु की पुनः समीक्षा**\n\n'
+              '• **स्थान**: `${ctx.coordsLabel}`\n'
+              '• **फसल**: ${ctx.crop} • ${ctx.previousCondition}\n'
+              '• **कुल समीक्षाएं**: ${ctx.reviewCount}\n'
+              '• **पिछली स्थिति**: ${last.severityLabel} (${last.progressionLabel})\n\n'
+              'रोग की प्रगति जांचने के लिए अनुवर्ती (follow-up) तस्वीर अपलोड करें या अपडेटेड सलाह पूछें।'
+          : '📍 **Re-inspecting Field Point**\n\n'
+              '• **Location**: `${ctx.coordsLabel}`\n'
+              '• **Target**: ${ctx.crop} • ${ctx.previousCondition}\n'
+              '• **Previous Visits**: ${ctx.reviewCount}\n'
+              '• **Last Severity**: ${last.severityLabel} (${last.progressionLabel})\n\n'
+              'Take a follow-up photo to evaluate disease progression or ask for updated guidance.';
+    }
+
+    final greetingMsg = ChatMessage(
+      id: 'greeting_${DateTime.now().millisecondsSinceEpoch}',
+      text: greeting,
+      sender: MessageSender.assistant,
+      timestamp: DateTime.now(),
+    );
+
+    _messages.add(greetingMsg);
+    FieldAssessmentRepository.instance.saveChatMessage(
+      _currentContext.userId,
+      _currentContext.detectionId,
+      greetingMsg,
+    );
   }
 
   Future<void> _handleInitialImage(File file) async {
@@ -86,73 +206,64 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
     }
   }
 
-  @override
-  void dispose() {
-    _textController.dispose();
-    _scrollController.dispose();
-    _focusNode.dispose();
-    super.dispose();
-  }
+  // ── Voice Input (STT) ──────────────────────────────────────────────────────
 
-  void _initSessionGreeting() {
-    final ctx = _currentContext;
-    final isFirst = ctx.isFirstVisit;
-
-    String greeting;
-    if (isFirst) {
-      greeting = '📍 **Inspecting Field Point**\n\n'
-          '• **Location**: `${ctx.coordsLabel}` (±${ctx.gpsAccuracyMeters?.toStringAsFixed(1) ?? "N/A"}m)\n'
-          '• **Target**: ${ctx.crop} • ${ctx.previousCondition} (${(ctx.previousConfidence * 100).toStringAsFixed(1)}% confidence)\n\n'
-          'Take a fresh photo or ask a question to begin this field point assessment.';
-    } else {
-      final last = ctx.previousAssessments.first;
-      greeting = '📍 **Re-inspecting Field Point**\n\n'
-          '• **Location**: `${ctx.coordsLabel}`\n'
-          '• **Target**: ${ctx.crop} • ${ctx.previousCondition}\n'
-          '• **Previous Visits**: ${ctx.reviewCount}\n'
-          '• **Last Severity**: ${last.severityLabel} (${last.progressionLabel})\n\n'
-          'Take a follow-up photo to evaluate disease progression or ask for updated guidance.';
+  Future<void> _toggleVoiceInput() async {
+    if (_isListening) {
+      await _voiceService.stopListening();
+      return;
     }
 
-    _messages.add(ChatMessage(
-      id: 'greeting',
-      text: greeting,
-      sender: MessageSender.assistant,
-      timestamp: DateTime.now(),
-    ));
+    final isHindi = LanguageService.instance.isHindi;
+    final success = await _voiceService.startListening(
+      preferredLanguageCode: isHindi ? 'hi' : 'en',
+      onResult: (words, confidence) {
+        if (mounted && words.isNotEmpty) {
+          setState(() {
+            _textController.text = words;
+            _textController.selection = TextSelection.fromPosition(
+              TextPosition(offset: _textController.text.length),
+            );
+          });
+        }
+      },
+    );
+
+    if (!success && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isHindi
+              ? 'माइक्रोफ़ोन चालू नहीं हो सका। कृपया अनुमतियां जांचें।'
+              : 'Voice recognition unavailable. Check microphone permissions.'),
+          backgroundColor: const Color(0xFF27421D),
+        ),
+      );
+    }
   }
 
-  void _scrollToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-        );
-      }
-    });
-  }
+  // ── Image Attachment ───────────────────────────────────────────────────────
 
   Future<void> _pickImage(ImageSource source) async {
     try {
+      setState(() => _isRunningMl = true);
       final picked = await _imagePicker.pickImage(
         source: source,
+        imageQuality: 90,
+        maxWidth: 1024,
+        maxHeight: 1024,
       );
-      if (picked == null) return;
+
+      if (picked == null) {
+        setState(() => _isRunningMl = false);
+        return;
+      }
 
       final file = File(picked.path);
       setState(() {
         _attachedImage = file;
-        _isRunningMl = true;
         _pendingMlResult = null;
       });
 
-      final bytes = await file.readAsBytes();
-      final decoded = img_lib.decodeImage(bytes);
-      debugPrint('[FP_TRACE] IMAGE_SELECTED\n  path=${file.path}\n  bytes=${bytes.length}\n  width=${decoded?.width ?? 0}\n  height=${decoded?.height ?? 0}');
-
-      // Run on-device ML classifier on image
       final result = await _mlService.classifyImageFile(file);
 
       if (mounted) {
@@ -172,22 +283,30 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
     }
   }
 
+  // ── Message Submission & Progression Reassessment ─────────────────────────
+
   Future<void> _sendMessage() async {
+    if (_isListening) {
+      await _voiceService.stopListening();
+    }
+
     final text = _textController.text.trim();
     if (text.isEmpty && _attachedImage == null) return;
 
     final image = _attachedImage;
     final mlResult = _pendingMlResult;
 
+    final userMessage = ChatMessage(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      text: text.isNotEmpty ? text : 'Field inspection follow-up scan',
+      sender: MessageSender.user,
+      timestamp: DateTime.now(),
+      imagePath: image?.path,
+      mlResult: mlResult,
+    );
+
     setState(() {
-      _messages.add(ChatMessage(
-        id: DateTime.now().millisecondsSinceEpoch.toString(),
-        text: text.isNotEmpty ? text : 'Field inspection follow-up scan',
-        sender: MessageSender.user,
-        timestamp: DateTime.now(),
-        imagePath: image?.path,
-        mlResult: mlResult,
-      ));
+      _messages.add(userMessage);
       _textController.clear();
       _attachedImage = null;
       _pendingMlResult = null;
@@ -197,6 +316,13 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
 
     _scrollToBottom();
 
+    // Persist user message to Firestore
+    FieldAssessmentRepository.instance.saveChatMessage(
+      _currentContext.userId,
+      _currentContext.detectionId,
+      userMessage,
+    );
+
     try {
       final response = await AssistantService.instance.respondToFieldPoint(
         fieldContext: _currentContext,
@@ -204,29 +330,35 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
         imageFile: image,
         mlResult: mlResult,
       );
-      debugPrint('[FP_GEMMA] PROGRESSION RESULT CREATED');
 
-      // 1. Immediately update UI state with the generated answer
+      final assistantMessage = ChatMessage(
+        id: (DateTime.now().millisecondsSinceEpoch + 1).toString(),
+        text: response.text,
+        sender: MessageSender.assistant,
+        timestamp: DateTime.now(),
+        ragSources: response.ragSources,
+        llmUsed: response.llmUsed,
+      );
+
       if (mounted) {
         setState(() {
-          _messages.add(ChatMessage(
-            id: DateTime.now().millisecondsSinceEpoch.toString(),
-            text: response.text,
-            sender: MessageSender.assistant,
-            timestamp: DateTime.now(),
-            ragSources: response.ragSources,
-            llmUsed: response.llmUsed,
-          ));
+          _messages.add(assistantMessage);
           _isResponding = false;
         });
-        debugPrint('[FP_GEMMA] UI STATE UPDATED');
         _scrollToBottom();
       }
 
-      // 2. Persist structured FieldAssessment in Firestore without blocking the UI
+      // Persist assistant message to Firestore
+      FieldAssessmentRepository.instance.saveChatMessage(
+        _currentContext.userId,
+        _currentContext.detectionId,
+        assistantMessage,
+      );
+
+      // Record structured FieldAssessment
       try {
         final severity = _deduceSeverity(mlResult, response.text);
-        final progression = _deduceProgression(_currentContext, mlResult);
+        final progression = _deduceProgression(_currentContext, mlResult, text);
         final actionLevel = _deduceActionLevel(severity);
 
         final assessment = FieldAssessment(
@@ -283,18 +415,17 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
       } catch (e) {
         debugPrint('[FieldAssistantScreen] Assessment save warning: $e');
       }
-
-      debugPrint('[FP_GEMMA] EXIT');
     } catch (e, stack) {
       debugPrint('[FP_GEMMA] ERROR: $e\n$stack');
       if (mounted) {
+        final errMessage = ChatMessage(
+          id: DateTime.now().millisecondsSinceEpoch.toString(),
+          text: 'Unable to complete field assessment: $e',
+          sender: MessageSender.assistant,
+          timestamp: DateTime.now(),
+        );
         setState(() {
-          _messages.add(ChatMessage(
-            id: DateTime.now().millisecondsSinceEpoch.toString(),
-            text: 'Unable to complete field assessment: $e',
-            sender: MessageSender.assistant,
-            timestamp: DateTime.now(),
-          ));
+          _messages.add(errMessage);
           _isResponding = false;
         });
         _scrollToBottom();
@@ -310,13 +441,13 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
 
   AssessmentSeverity _deduceSeverity(PredictionResult? ml, String text) {
     final lower = text.toLowerCase();
-    if (lower.contains('severe') || lower.contains('urgent') || lower.contains('critical')) {
+    if (lower.contains('severe') || lower.contains('urgent') || lower.contains('critical') || lower.contains('गंभीर')) {
       return AssessmentSeverity.severe;
     }
-    if (lower.contains('worsen') || lower.contains('spread') || lower.contains('escalat')) {
+    if (lower.contains('worsen') || lower.contains('spread') || lower.contains('escalat') || lower.contains('फैल')) {
       return AssessmentSeverity.worsening;
     }
-    if (lower.contains('moderate')) {
+    if (lower.contains('moderate') || lower.contains('मध्यम')) {
       return AssessmentSeverity.moderate;
     }
     if (ml != null && ml.condition == 'Healthy') {
@@ -325,7 +456,14 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
     return AssessmentSeverity.moderate;
   }
 
-  ProgressionStatus _deduceProgression(FieldPointContext ctx, PredictionResult? ml) {
+  ProgressionStatus _deduceProgression(FieldPointContext ctx, PredictionResult? ml, String farmerQuery) {
+    final lowerQuery = farmerQuery.toLowerCase();
+    if (lowerQuery.contains('worse') || lowerQuery.contains('spread') || lowerQuery.contains('फैल') || lowerQuery.contains('काम नहीं')) {
+      return ProgressionStatus.worsening;
+    }
+    if (lowerQuery.contains('better') || lowerQuery.contains('improved') || lowerQuery.contains('ठीक')) {
+      return ProgressionStatus.improved;
+    }
     if (ctx.isFirstVisit) return ProgressionStatus.initial;
     if (ml != null && ml.condition == 'Healthy') return ProgressionStatus.improved;
     if (ctx.lastSeverity == 'early' && ml != null && ml.isValid && ml.condition != 'Healthy') {
@@ -451,6 +589,13 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
     );
   }
 
+  void _openHelpDesk() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const HelpDeskScreen()),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctx = _currentContext;
@@ -497,17 +642,23 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
       ),
       body: Column(
         children: [
+          if (_isListening) _buildListeningBanner(),
+
           // Messages list
           Expanded(
-            child: ListView.builder(
-              controller: _scrollController,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              itemCount: _messages.length,
-              itemBuilder: (context, index) {
-                final msg = _messages[index];
-                return _buildMessageBubble(msg);
-              },
-            ),
+            child: _isLoadingHistory
+                ? const Center(
+                    child: CircularProgressIndicator(color: Color(0xFF27421D)),
+                  )
+                : ListView.builder(
+                    controller: _scrollController,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    itemCount: _messages.length,
+                    itemBuilder: (context, index) {
+                      final msg = _messages[index];
+                      return _buildMessageBubble(msg);
+                    },
+                  ),
           ),
 
           // Thinking / ML loading bar
@@ -533,7 +684,7 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
               ),
             ),
 
-          // Quick Action Bar if messages exist and not responding
+          // Quick Action Bar
           if (!_isResponding && !_isRunningMl && _messages.length > 1)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -542,6 +693,16 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
+                    ActionChip(
+                      avatar: const Icon(Icons.support_agent, size: 14, color: Color(0xFF27421D)),
+                      label: Text(
+                        isHindi ? 'कृषि सहायता केंद्र (Help Desk)' : 'Nearby Agricultural Support',
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF27421D)),
+                      ),
+                      backgroundColor: const Color(0xFFFFF9C4),
+                      onPressed: _openHelpDesk,
+                    ),
+                    const SizedBox(width: 6),
                     ActionChip(
                       avatar: const Icon(Icons.chat_bubble_outline, size: 14, color: Color(0xFF27421D)),
                       label: Text(l10n.askFollowUp, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF27421D))),
@@ -620,6 +781,39 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
     );
   }
 
+  Widget _buildListeningBanner() {
+    final isHindi = LanguageService.instance.isHindi;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      color: const Color(0xFFE8F5E9),
+      child: Row(
+        children: [
+          const SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF2E7D32)),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              isHindi ? '🎙️ बोलिए... KisaanBandhu सुन रहा है' : '🎙️ Listening... Speak your observation',
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF2E7D32),
+              ),
+            ),
+          ),
+          GestureDetector(
+            onTap: () => _voiceService.stopListening(),
+            child: const Icon(Icons.stop_circle_outlined, size: 20, color: Color(0xFF2E7D32)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildMessageBubble(ChatMessage msg) {
     final isUser = msg.sender == MessageSender.user;
     return Align(
@@ -667,6 +861,42 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
                 style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF2E7D32)),
               ),
             ],
+            if (!isUser) ...[
+              const SizedBox(height: 4),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ValueListenableBuilder<String>(
+                    valueListenable: _voiceService.spokenMessageIdNotifier,
+                    builder: (context, spokenId, _) {
+                      final isCurrentlySpeaking =
+                          _voiceService.isSpeaking && spokenId == msg.id;
+                      return IconButton(
+                        iconSize: 16,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        icon: Icon(
+                          isCurrentlySpeaking
+                              ? Icons.stop_circle_outlined
+                              : Icons.volume_up_outlined,
+                          color: isCurrentlySpeaking
+                              ? const Color(0xFF2E7D32)
+                              : const Color(0xFF757575),
+                        ),
+                        tooltip: isCurrentlySpeaking ? 'Stop speaking' : 'Listen',
+                        onPressed: () {
+                          if (isCurrentlySpeaking) {
+                            _voiceService.stopSpeaking();
+                          } else {
+                            _voiceService.speak(msg.text, messageId: msg.id);
+                          }
+                        },
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -678,7 +908,7 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
     final isHindi = LanguageService.instance.isHindi;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 16),
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(top: BorderSide(color: Color(0xFFE0E0E0))),
@@ -688,14 +918,23 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
         child: Row(
           children: [
             IconButton(
-              icon: const Icon(Icons.camera_alt, color: Color(0xFF27421D)),
+              icon: const Icon(Icons.camera_alt, color: Color(0xFF27421D), size: 22),
               tooltip: l10n.takePhoto,
               onPressed: () => _pickImage(ImageSource.camera),
             ),
             IconButton(
-              icon: const Icon(Icons.photo_library, color: Color(0xFF27421D)),
+              icon: const Icon(Icons.photo_library, color: Color(0xFF27421D), size: 22),
               tooltip: l10n.uploadImage,
               onPressed: () => _pickImage(ImageSource.gallery),
+            ),
+            IconButton(
+              icon: Icon(
+                _isListening ? Icons.mic : Icons.mic_none,
+                color: _isListening ? Colors.red : const Color(0xFF27421D),
+                size: 22,
+              ),
+              tooltip: isHindi ? 'बोलकर पूछें' : 'Voice Input',
+              onPressed: _toggleVoiceInput,
             ),
             Expanded(
               child: TextField(
@@ -719,7 +958,7 @@ class _FieldAssistantScreenState extends State<FieldAssistantScreen> {
                 onSubmitted: (_) => _sendMessage(),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             IconButton.filled(
               icon: const Icon(Icons.send, size: 18),
               style: IconButton.styleFrom(backgroundColor: const Color(0xFF27421D)),

@@ -53,4 +53,23 @@ class LanguageService {
       debugPrint('[LanguageService] Failed to persist locale: $e');
     }
   }
+
+  /// Detects whether a string contains Hindi/Devanagari characters.
+  static bool isTextHindi(String text) {
+    return RegExp(r'[\u0900-\u097F]').hasMatch(text);
+  }
+
+  /// Detects effective conversational language ('hi' or 'en') from user input.
+  /// If user input contains Devanagari script, returns 'hi'.
+  /// If strictly Latin/English, returns 'en' unless default is Hindi and query has no letters.
+  String detectQueryLanguage(String text) {
+    if (isTextHindi(text)) {
+      return 'hi';
+    }
+    // If the text has English letters
+    if (RegExp(r'[a-zA-Z]').hasMatch(text)) {
+      return 'en';
+    }
+    return languageCode;
+  }
 }

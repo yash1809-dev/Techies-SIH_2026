@@ -4,6 +4,17 @@
 class AppConfig {
   AppConfig._();
 
+  // ── Gemini API (Multilingual Hindi/Hinglish Generation) ───────────────────
+  /// Gemini API Key configured via `--dart-define=GEMINI_API_KEY=your_key`.
+  /// Seamlessly falls back to GOOGLE_API_KEY or GOOGLE_PLACES_API_KEY.
+  static String get geminiApiKey {
+    const direct = String.fromEnvironment('GEMINI_API_KEY', defaultValue: '');
+    if (direct.isNotEmpty) return direct;
+    const googleKey = String.fromEnvironment('GOOGLE_API_KEY', defaultValue: '');
+    if (googleKey.isNotEmpty) return googleKey;
+    return const String.fromEnvironment('GOOGLE_PLACES_API_KEY', defaultValue: '');
+  }
+
   // ── Geocoding ─────────────────────────────────────────────────────────────
   /// Cache TTL for reverse-geocoded location strings (Mapbox Geocoding v6).
   static const Duration geocodingCacheTtl = Duration(minutes: 10);
@@ -29,8 +40,8 @@ class AppConfig {
   /// Sized to 2048 to support full RAG context and detailed agricultural answers.
   static const int llmMaxTokens = 2048;
 
-  /// Inference execution timeout.
-  static const Duration llmTimeout = Duration(seconds: 45);
+  /// Inference execution timeout (90s accommodates on-device CPU token decoding).
+  static const Duration llmTimeout = Duration(seconds: 90);
 
   // ── Weather (Open-Meteo — free cloud API, no key) ─────────────────────────
   static const String weatherBaseUrl = 'https://api.open-meteo.com/v1/forecast';

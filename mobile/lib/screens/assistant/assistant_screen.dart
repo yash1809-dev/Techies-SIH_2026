@@ -8,6 +8,7 @@ import '../../services/language_service.dart';
 import '../../services/llm_service.dart';
 import '../../services/llm_provisioning_service.dart';
 import '../../services/ml_inference_service.dart';
+import '../../services/voice_service.dart';
 import '../../models/prediction_result.dart';
 import 'models/chat_message.dart';
 
@@ -23,6 +24,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
   final _scrollController = ScrollController();
   final _focusNode = FocusNode();
   final _imagePicker = ImagePicker();
+  final _voiceService = VoiceService.instance;
 
   final List<ChatMessage> _messages = [];
   bool _isResponding = false;
@@ -30,15 +32,29 @@ class _AssistantScreenState extends State<AssistantScreen> {
   PredictionResult? _pendingMlResult;
   bool _isRunningMl = false;
   String _statusText = 'Assistant is thinking…';
+  bool _isListening = false;
 
   @override
   void initState() {
     super.initState();
     LlmProvisioningService.instance.checkModelStatus();
+    _voiceService.initialize();
+    _voiceService.isListeningNotifier.addListener(_onListeningChanged);
+  }
+
+  void _onListeningChanged() {
+    if (mounted) {
+      setState(() {
+        _isListening = _voiceService.isListening;
+      });
+    }
   }
 
   @override
   void dispose() {
+    _voiceService.isListeningNotifier.removeListener(_onListeningChanged);
+    _voiceService.stopSpeaking();
+    _voiceService.stopListening();
     _textController.dispose();
     _scrollController.dispose();
     _focusNode.dispose();
@@ -56,6 +72,41 @@ class _AssistantScreenState extends State<AssistantScreen> {
         );
       }
     });
+  }
+
+  // ── Voice Input (STT) ──────────────────────────────────────────────────────
+
+  Future<void> _toggleVoiceInput() async {
+    if (_isListening) {
+      await _voiceService.stopListening();
+      return;
+    }
+
+    final isHindi = LanguageService.instance.isHindi;
+    final success = await _voiceService.startListening(
+      preferredLanguageCode: isHindi ? 'hi' : 'en',
+      onResult: (words, confidence) {
+        if (mounted && words.isNotEmpty) {
+          setState(() {
+            _textController.text = words;
+            _textController.selection = TextSelection.fromPosition(
+              TextPosition(offset: _textController.text.length),
+            );
+          });
+        }
+      },
+    );
+
+    if (!success && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isHindi
+              ? 'माइक्रोफ़ोन चालू नहीं हो सका। कृपया अनुमतियां जांचें।'
+              : 'Voice recognition unavailable. Check microphone permissions.'),
+          backgroundColor: const Color(0xFF27421D),
+        ),
+      );
+    }
   }
 
   // ── Image Attachment ───────────────────────────────────────────────────────
@@ -163,16 +214,30 @@ class _AssistantScreenState extends State<AssistantScreen> {
     });
   }
 
+  /// Finds the most recent ML result in the chat history if no new image is attached.
+  PredictionResult? _getMostRecentMlResult() {
+    if (_pendingMlResult != null) return _pendingMlResult;
+    for (final msg in _messages.reversed) {
+      if (msg.mlResult != null) {
+        return msg.mlResult;
+      }
+    }
+    return null;
+  }
+
   // ── Send Message ───────────────────────────────────────────────────────────
 
   Future<void> _handleSubmitted() async {
+    if (_isListening) {
+      await _voiceService.stopListening();
+    }
+
     final text = _textController.text.trim();
     final image = _attachedImage;
-    final mlResult = _pendingMlResult;
+    final mlResult = _pendingMlResult ?? _getMostRecentMlResult();
 
     if ((text.isEmpty && image == null) || _isResponding) return;
 
-    // Build display text for user bubble
     final displayText = text.isNotEmpty ? text : '(image attached)';
 
     final userMessage = ChatMessage(
@@ -181,7 +246,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
       sender: MessageSender.user,
       timestamp: DateTime.now(),
       imagePath: image?.path,
-      mlResult: mlResult,
+      mlResult: _pendingMlResult,
     );
 
     setState(() {
@@ -195,7 +260,6 @@ class _AssistantScreenState extends State<AssistantScreen> {
     _textController.clear();
     _scrollToBottom();
 
-    // Use text or a helpful fallback query
     final query = text.isNotEmpty
         ? text
         : (mlResult != null && mlResult.isValid
@@ -203,8 +267,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
             : 'Explain this image diagnosis and what I should do.');
 
     try {
-      // Stage updates for better UX
-      await Future.delayed(const Duration(milliseconds: 400));
+      await Future.delayed(const Duration(milliseconds: 300));
       if (mounted) setState(() => _statusText = 'Generating answer with Gemma…');
 
       final response = await AssistantService.instance.respond(
@@ -247,6 +310,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
 
   void _clearChat() {
     if (_messages.isEmpty) return;
+    _voiceService.stopSpeaking();
     setState(() {
       _messages.clear();
       _isResponding = false;
@@ -288,18 +352,13 @@ class _AssistantScreenState extends State<AssistantScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            // LLM status banner
             _buildStatusBanner(),
-
+            if (_isListening) _buildListeningBanner(),
             Expanded(
               child: _messages.isEmpty ? _buildEmptyState() : _buildMessageList(),
             ),
-
             if (_isResponding) _buildTypingIndicator(),
-
-            // Image preview strip
             if (_attachedImage != null) _buildImagePreview(),
-
             _buildInputBar(),
           ],
         ),
@@ -307,195 +366,65 @@ class _AssistantScreenState extends State<AssistantScreen> {
     );
   }
 
-  // ── LLM status banner ─────────────────────────────────────────────────────
-  Widget _buildStatusBanner() {
-    final prov = LlmProvisioningService.instance;
-    return StreamBuilder<ModelDownloadState>(
-      stream: prov.stateStream,
-      initialData: prov.state,
-      builder: (context, snapshot) {
-        final state = snapshot.data ?? ModelDownloadState.notDownloaded;
-
-        if (state == ModelDownloadState.downloading) {
-          return StreamBuilder<double>(
-            stream: prov.progressStream,
-            initialData: prov.progress,
-            builder: (context, progSnap) {
-              final progress = progSnap.data ?? 0.0;
-              final downloadedMb = (prov.downloadedBytes / 1024 / 1024).toStringAsFixed(1);
-              final totalMb = (prov.totalBytes / 1024 / 1024).toStringAsFixed(1);
-              return Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                color: const Color(0xFFEAF1DB),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF27421D)),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Preparing on-device AI: ${(progress * 100).toStringAsFixed(0)}% ($downloadedMb MB / $totalMb MB)',
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF27421D)),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    LinearProgressIndicator(
-                      value: progress > 0 ? progress : null,
-                      backgroundColor: const Color(0xFFD2DEC0),
-                      color: const Color(0xFF27421D),
-                    ),
-                  ],
-                ),
-              );
-            },
-          );
-        }
-
-        if (state == ModelDownloadState.error) {
-          return Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            color: const Color(0xFFFDE8E8),
-            child: Row(
-              children: [
-                const Icon(Icons.error_outline, size: 18, color: Color(0xFFC81E1E)),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    prov.errorMessage ?? 'Download failed. Tap to enter HuggingFace token and retry.',
-                    style: const TextStyle(fontSize: 11, color: Color(0xFF9B1C1C), height: 1.3),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                TextButton(
-                  onPressed: () {
-                    debugPrint('[GEMMA-DOWNLOAD] button pressed: Retry Download');
-                    _showDownloadDialog();
-                  },
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  child: const Text('Retry', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF9B1C1C))),
-                ),
-              ],
-            ),
-          );
-        }
-
-        if (state == ModelDownloadState.notDownloaded) {
-          return Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            color: const Color(0xFFF3F5EA),
-            child: Row(
-              children: [
-                const Icon(Icons.download_for_offline_outlined, size: 18, color: Color(0xFF27421D)),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: Text(
-                    'On-device Gemma AI: Local RAG active (Tap to enable on-device LLM generation)',
-                    style: TextStyle(fontSize: 11, color: Color(0xFF5A7250)),
-                  ),
-                ),
-                TextButton(
-                  onPressed: () {
-                    debugPrint('[GEMMA-DOWNLOAD] button pressed: Download Gemma 3 1B');
-                    _showDownloadDialog();
-                  },
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  child: const Text('Download', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF27421D))),
-                ),
-              ],
-            ),
-          );
-        }
-
-        return const SizedBox.shrink();
-      },
-    );
-  }
-
-  void _showDownloadDialog() async {
-    debugPrint('[GEMMA-DOWNLOAD] dialog opened');
-    final savedToken = await LlmProvisioningService.instance.getSavedHfToken();
-    final tokenController = TextEditingController(text: savedToken ?? '');
-
-    if (!mounted) return;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
-          children: [
-            Icon(Icons.smart_toy_outlined, color: Color(0xFF27421D)),
-            SizedBox(width: 8),
-            Text('On-Device Gemma AI', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF27421D))),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Gemma 3 1B INT4 (~555 MB) runs 100% offline on your device.\n\n'
-              '⚠️ Gated Model: You must accept terms at huggingface.co/litert-community/Gemma3-1B-IT and enter your free HuggingFace User Token (Read role) below.',
-              style: TextStyle(fontSize: 12, height: 1.4, color: Color(0xFF43483E)),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: tokenController,
-              decoration: const InputDecoration(
-                labelText: 'HuggingFace Token',
-                hintText: 'hf_...',
-                border: OutlineInputBorder(),
-                isDense: true,
-                helperText: 'Created at huggingface.co/settings/tokens',
-              ),
-              style: const TextStyle(fontSize: 13),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel', style: TextStyle(color: Color(0xFF5A7250))),
+  Widget _buildListeningBanner() {
+    final isHindi = LanguageService.instance.isHindi;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      color: const Color(0xFFE8F5E9),
+      child: Row(
+        children: [
+          const SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF2E7D32)),
           ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              final token = tokenController.text.trim();
-              debugPrint('[GEMMA-DOWNLOAD] button pressed: Start Download (token provided: ${token.isNotEmpty ? 'YES' : 'NO'})');
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Starting on-device Gemma 3 1B download...'),
-                  duration: Duration(seconds: 3),
-                ),
-              );
-              LlmProvisioningService.instance.startDownload(
-                hfToken: token.isNotEmpty ? token : null,
-              );
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF27421D),
-              foregroundColor: Colors.white,
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              isHindi ? '🎙️ बोलिए... KisaanBandhu सुन रहा है' : '🎙️ Listening... Speak your question',
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF2E7D32),
+              ),
             ),
-            child: const Text('Start Download'),
+          ),
+          GestureDetector(
+            onTap: () => _voiceService.stopListening(),
+            child: const Icon(Icons.stop_circle_outlined, size: 20, color: Color(0xFF2E7D32)),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildStatusBanner() {
+    return StreamBuilder<ModelDownloadState>(
+      stream: LlmProvisioningService.instance.stateStream,
+      initialData: LlmProvisioningService.instance.state,
+      builder: (context, snapshot) {
+        final state = snapshot.data ?? ModelDownloadState.notDownloaded;
+        if (state == ModelDownloadState.ready) return const SizedBox.shrink();
+
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          color: const Color(0xFFFFF8E1),
+          child: const Row(
+            children: [
+              Icon(Icons.info_outline, size: 14, color: Color(0xFFF57F17)),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'On-device Gemma LLM is initializing. Knowledge retrieval (RAG) active.',
+                  style: TextStyle(fontSize: 11.5, color: Color(0xFF7F6000)),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -511,17 +440,17 @@ class _AssistantScreenState extends State<AssistantScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              width: 100,
-              height: 100,
+              width: 90,
+              height: 90,
               decoration: const BoxDecoration(
                 shape: BoxShape.circle,
                 color: Color(0xFFDCE9C7),
               ),
               child: const Center(
-                child: Icon(Icons.smart_toy_outlined, size: 52, color: Color(0xFF27421D)),
+                child: Icon(Icons.smart_toy_outlined, size: 48, color: Color(0xFF27421D)),
               ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 18),
             Text(
               l10n.assistantTitle,
               style: const TextStyle(
@@ -534,12 +463,12 @@ class _AssistantScreenState extends State<AssistantScreen> {
             Text(
               l10n.assistantWelcome,
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 14, color: Color(0xFF5A7250)),
+              style: const TextStyle(fontSize: 13.5, color: Color(0xFF5A7250)),
             ),
-            const SizedBox(height: 28),
+            const SizedBox(height: 24),
             Wrap(
-              spacing: 10,
-              runSpacing: 10,
+              spacing: 8,
+              runSpacing: 8,
               alignment: WrapAlignment.center,
               children: [
                 _suggestionChip(Icons.help_outline, l10n.quickPrompt1),
@@ -563,12 +492,12 @@ class _AssistantScreenState extends State<AssistantScreen> {
       style: OutlinedButton.styleFrom(
         backgroundColor: const Color(0xFFFAFCF5),
         foregroundColor: const Color(0xFF27421D),
-        side: const BorderSide(color: Color(0xFFD2DEC0), width: 1.5),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        side: const BorderSide(color: Color(0xFFD2DEC0), width: 1.2),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       ),
-      icon: Icon(icon, size: 16, color: const Color(0xFF27421D)),
-      label: Text(label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+      icon: Icon(icon, size: 15, color: const Color(0xFF27421D)),
+      label: Text(label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold)),
     );
   }
 
@@ -606,7 +535,6 @@ class _AssistantScreenState extends State<AssistantScreen> {
                 child: Column(
                   crossAxisAlignment: isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
                   children: [
-                    // Attached image preview in bubble
                     if (message.imagePath != null)
                       ClipRRect(
                         borderRadius: BorderRadius.circular(12),
@@ -619,11 +547,9 @@ class _AssistantScreenState extends State<AssistantScreen> {
                       ),
                     if (message.imagePath != null) const SizedBox(height: 6),
 
-                    // ML result badge
                     if (message.mlResult != null) _buildMlBadge(message.mlResult!),
                     if (message.mlResult != null) const SizedBox(height: 6),
 
-                    // Text bubble
                     if (message.text.isNotEmpty && message.text != '(image attached)')
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -700,11 +626,48 @@ class _AssistantScreenState extends State<AssistantScreen> {
             ],
           ),
 
-          // RAG sources footer
-          if (!isUser && message.ragSources.isNotEmpty)
+          // Assistant speech & RAG sources footer
+          if (!isUser)
             Padding(
               padding: const EdgeInsets.only(left: 40, top: 4),
-              child: _buildRagSourcesRow(message.ragSources, message.llmUsed),
+              child: Row(
+                children: [
+                  // TTS Narration Button
+                  ValueListenableBuilder<String>(
+                    valueListenable: _voiceService.spokenMessageIdNotifier,
+                    builder: (context, spokenId, _) {
+                      final isCurrentlySpeaking =
+                          _voiceService.isSpeaking && spokenId == message.id;
+                      return IconButton(
+                        iconSize: 18,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        icon: Icon(
+                          isCurrentlySpeaking
+                              ? Icons.stop_circle_outlined
+                              : Icons.volume_up_outlined,
+                          color: isCurrentlySpeaking
+                              ? const Color(0xFF2E7D32)
+                              : const Color(0xFF5A7250),
+                        ),
+                        tooltip: isCurrentlySpeaking ? 'Stop speaking' : 'Listen to response',
+                        onPressed: () {
+                          if (isCurrentlySpeaking) {
+                            _voiceService.stopSpeaking();
+                          } else {
+                            _voiceService.speak(message.text, messageId: message.id);
+                          }
+                        },
+                      );
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  if (message.ragSources.isNotEmpty)
+                    Expanded(
+                      child: _buildRagSourcesRow(message.ragSources, message.llmUsed),
+                    ),
+                ],
+              ),
             ),
         ],
       ),
@@ -881,6 +844,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
 
   Widget _buildInputBar() {
     final l10n = AppLocalizations.of(context)!;
+    final isHindi = LanguageService.instance.isHindi;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -889,7 +853,31 @@ class _AssistantScreenState extends State<AssistantScreen> {
         children: [
           // Attachment button
           _buildAttachButton(),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
+
+          // Voice input (Microphone) button
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _isListening ? Colors.red.shade600 : const Color(0xFFEAF1DB),
+              border: Border.all(
+                color: _isListening ? Colors.red.shade700 : const Color(0xFFD2DEC0),
+                width: 1.5,
+              ),
+            ),
+            child: IconButton(
+              onPressed: _isResponding ? null : _toggleVoiceInput,
+              icon: Icon(
+                _isListening ? Icons.mic : Icons.mic_none,
+                color: _isListening ? Colors.white : const Color(0xFF27421D),
+                size: 20,
+              ),
+              tooltip: isHindi ? 'बोलकर पूछें' : 'Voice Input (Speak)',
+            ),
+          ),
+          const SizedBox(width: 6),
 
           // Text field
           Expanded(
@@ -905,23 +893,23 @@ class _AssistantScreenState extends State<AssistantScreen> {
                 textCapitalization: TextCapitalization.sentences,
                 minLines: 1,
                 maxLines: 4,
-                style: const TextStyle(color: Color(0xFF27421D), fontSize: 15),
+                style: const TextStyle(color: Color(0xFF27421D), fontSize: 14.5),
                 decoration: InputDecoration(
                   hintText: l10n.askQuestionHint,
-                  hintStyle: const TextStyle(color: Color(0xFF7C946D), fontSize: 14),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  hintStyle: const TextStyle(color: Color(0xFF7C946D), fontSize: 13.5),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
                   border: InputBorder.none,
                 ),
                 onSubmitted: (_) => _handleSubmitted(),
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
 
           // Send button
           Container(
-            width: 46,
-            height: 46,
+            width: 44,
+            height: 44,
             decoration: const BoxDecoration(
               shape: BoxShape.circle,
               color: Color(0xFF27421D),
@@ -930,7 +918,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
               onPressed: _isResponding ? null : _handleSubmitted,
               icon: Transform.rotate(
                 angle: -0.2,
-                child: const Icon(Icons.send_rounded, color: Colors.white, size: 20),
+                child: const Icon(Icons.send_rounded, color: Colors.white, size: 19),
               ),
               tooltip: 'Send',
             ),
